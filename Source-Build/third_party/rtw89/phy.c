@@ -453,7 +453,7 @@ static void rtw89_phy_ra_sta_update(struct rtw89_dev *rtwdev,
 #if defined(RTW89_MACOS) && defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
 	/* Keep the peer's legacy OFDM rates available for AWDL fallback. */
 	if (rtwsta_link->rtwsta->owly_awdl &&
-	    (mode & (RTW89_RA_MODE_HT | RTW89_RA_MODE_VHT)))
+	    (mode & (RTW89_RA_MODE_HT | RTW89_RA_MODE_VHT | RTW89_RA_MODE_HE)))
 		ra_mask |= ra_mask_bak & RA_MASK_OFDM_RATES;
 #endif
 	ra_mask &= rtw89_phy_ra_mask_cfg(rtwdev, rtwsta_link, link_sta, chan);

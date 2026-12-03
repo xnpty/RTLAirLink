@@ -443,9 +443,148 @@ static struct ieee80211_vif *owly_core04c_vif;
 static bool owly_tx_ring_stalled;
 static bool owly_tx_reclaimed;
 static bool owly_tx_work_armed;
+static thread_call_t owly_tx_coalesce_call;
+static bool owly_tx_coalesce_armed;
+static uint8_t owly_tx_coalesce_target;
+static uint16_t owly_tx_coalesce_us = 180u;
+static uint64_t owly_tx_coalesce_waits;
 static uint64_t owly_tx_local_mac_u64;
 static uint64_t owly_tx_mpdus_amsdu, owly_tx_amsdu_subframes, owly_tx_mpdus_qos;
 static uint64_t owly_tx_mpdus_legacy, owly_tx_ring_stalls;
+static void owly_tx_coalesce_fire(thread_call_param_t p0, thread_call_param_t p1)
+{
+    (void)p0;
+    (void)p1;
+    __atomic_store_n(&owly_tx_coalesce_armed, false, __ATOMIC_SEQ_CST);
+    if (glue.active && glue.probed && glue.up &&
+        !__atomic_exchange_n(&owly_tx_work_armed, true, __ATOMIC_ACQ_REL))
+        wiphy_work_queue(glue_hw()->wiphy, &owly_sync_work.work);
+}
+static void owly_tx_coalesce_arm(uint16_t usecs)
+{
+    thread_call_t call = owly_tx_coalesce_call;
+    if (!usecs || !call)
+        return;
+    if (!__atomic_exchange_n(&owly_tx_coalesce_armed, true, __ATOMIC_ACQ_REL)) {
+        uint64_t deadline = 0;
+        __atomic_add_fetch(&owly_tx_coalesce_waits, 1ull, __ATOMIC_RELAXED);
+        clock_interval_to_deadline((uint32_t)usecs, kMicrosecondScale, &deadline);
+        thread_call_enter_delayed(call, deadline);
+    }
+}
+#define OWLY_UMI_OVERFLOW_CAP 4u
+struct owly_umi_queued {
+    uint8_t dst[6];
+    uint8_t channel;
+    uint64_t queued_us;
+    size_t length;
+    uint8_t bytes[OWLY_MI_TEMPLATE_MAX];
+};
+static struct owly_umi_queued owly_umi_overflow[OWLY_UMI_OVERFLOW_CAP];
+static unsigned owly_umi_overflow_head, owly_umi_overflow_count;
+static void owly_notify_umi_tx_status(const uint8_t dst[6], bool acked)
+{
+    if (!dst || (dst[0] & 1u))
+        return;
+    if (glue.plat.native_umi_tx_status)
+        glue.plat.native_umi_tx_status(glue.plat.ctx, dst, acked);
+}
+static void owly_umi_fail_pending_locked(void)
+{
+    if (owly_sync_state.pending_mi.length) {
+        uint8_t dst[6];
+        memcpy(dst, owly_sync_state.pending_mi_destination, 6);
+        owly_sync_state.pending_mi.length = 0;
+        owly_sync_state.pending_mi_ready = false;
+        owly_notify_umi_tx_status(dst, false);
+    }
+    while (owly_umi_overflow_count) {
+        uint8_t dst[6];
+        memcpy(dst, owly_umi_overflow[owly_umi_overflow_head].dst, 6);
+        owly_umi_overflow_head = (owly_umi_overflow_head + 1u) % OWLY_UMI_OVERFLOW_CAP;
+        --owly_umi_overflow_count;
+        owly_notify_umi_tx_status(dst, false);
+    }
+}
+static void owly_umi_expire_pending_locked(uint8_t channel, uint64_t now)
+{
+    if (!owly_sync_state.pending_mi.length)
+        return;
+    if (owly_sync_state.pending_mi_channel != channel ||
+        now < owly_sync_state.pending_mi_us ||
+        now - owly_sync_state.pending_mi_us >= OWLY_MI_PENDING_US) {
+        uint8_t dst[6];
+        memcpy(dst, owly_sync_state.pending_mi_destination, 6);
+        owly_sync_state.pending_mi.length = 0;
+        owly_sync_state.pending_mi_ready = false;
+        if (!(dst[0] & 1u))
+            IOLog("OWLY native UMI expired before TX: dst=..%02x:%02x ch=%u\n",
+                  (unsigned)dst[4], (unsigned)dst[5], (unsigned)channel);
+        owly_notify_umi_tx_status(dst, false);
+    }
+}
+static void owly_umi_promote_locked(uint8_t channel, uint64_t now)
+{
+    while (!owly_sync_state.pending_mi.length && owly_umi_overflow_count) {
+        struct owly_umi_queued *e = &owly_umi_overflow[owly_umi_overflow_head];
+        uint8_t dst[6];
+        memcpy(dst, e->dst, 6);
+        const uint8_t ech = e->channel;
+        const uint64_t eq = e->queued_us;
+        const size_t elen = e->length;
+        owly_umi_overflow_head = (owly_umi_overflow_head + 1u) % OWLY_UMI_OVERFLOW_CAP;
+        --owly_umi_overflow_count;
+        if (!owly_core04c_vif || ech != channel || now < eq || now - eq >= OWLY_MI_PENDING_US) {
+            if (!(dst[0] & 1u))
+                IOLog("OWLY native UMI overflow expired: dst=..%02x:%02x ch=%u\n",
+                      (unsigned)dst[4], (unsigned)dst[5], (unsigned)channel);
+            owly_notify_umi_tx_status(dst, false);
+            continue;
+        }
+        const int rc = owly_sync_mi(&owly_sync_state, false, dst, e->bytes, elen,
+                                    owly_core04c_vif->addr, channel, now);
+        if (!rc) {
+            owly_sync_state.pending_mi_us = eq;
+            break;
+        }
+        owly_notify_umi_tx_status(dst, false);
+    }
+}
+static int owly_umi_overflow_push_locked(const uint8_t dst[6], const uint8_t *bytes,
+                                         size_t len, const uint8_t own[6],
+                                         uint8_t channel, uint64_t now)
+{
+    static const uint8_t bcast[6] = {255, 255, 255, 255, 255, 255};
+    if (!dst || !bytes || !own || !len || len > OWLY_MI_TEMPLATE_MAX || len < 43u)
+        return -EINVAL;
+    if (channel != 6u && channel != 44u && channel != 149u)
+        return -EINVAL;
+    const bool group = !memcmp(dst, bcast, 6);
+    if (!group && ((dst[0] & 1u) || !(dst[0] | dst[1] | dst[2] | dst[3] | dst[4] | dst[5]) ||
+                   !memcmp(dst, own, 6)))
+        return -EINVAL;
+    if (bytes[0] != 24u || (bytes[1] | ((size_t)bytes[2] << 8)) != 40u)
+        return -EINVAL;
+    for (size_t at = 0; at < len; ) {
+        if (len - at < 3u)
+            return -EINVAL;
+        const size_t sz = 3u + (bytes[at + 1] | ((size_t)bytes[at + 2] << 8));
+        if (sz > len - at || (bytes[at] == 24u && at))
+            return -EINVAL;
+        at += sz;
+    }
+    if (owly_umi_overflow_count >= OWLY_UMI_OVERFLOW_CAP)
+        return -ENOBUFS;
+    const unsigned slot = (owly_umi_overflow_head + owly_umi_overflow_count) % OWLY_UMI_OVERFLOW_CAP;
+    struct owly_umi_queued *e = &owly_umi_overflow[slot];
+    memcpy(e->dst, dst, 6);
+    e->channel = channel;
+    e->queued_us = now;
+    e->length = len;
+    memcpy(e->bytes, bytes, len);
+    ++owly_umi_overflow_count;
+    return 0;
+}
 static inline uint64_t owly_pack_mac6(const uint8_t mac[6])
 {
     return (uint64_t)mac[0] | ((uint64_t)mac[1] << 8) |
@@ -838,6 +977,12 @@ static void glue_teardown(void)
     unsigned int leaked;
 
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+    if (owly_tx_coalesce_call) {
+        thread_call_free(owly_tx_coalesce_call);
+        owly_tx_coalesce_call = NULL;
+    }
+    __atomic_store_n(&owly_tx_coalesce_armed, false, __ATOMIC_RELAXED);
+    __atomic_store_n(&owly_tx_coalesce_target, 0u, __ATOMIC_RELAXED);
     owly_peer_drain_rx();
     if(glue.awdl_rx_wq)destroy_workqueue(glue.awdl_rx_wq);
     owly_peer_fini();
@@ -904,6 +1049,11 @@ int rtw89_glue_probe(const struct rtw89_glue_platform *platform,
     __atomic_store_n(&owly_cfg_rssi_floor,-128,__ATOMIC_RELEASE);
     __atomic_store_n(&owly_cfg_rssi_drops,0u,__ATOMIC_RELAXED);
     wiphy_delayed_work_init(&owly_sync_work, owly_sync_work_run);
+#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+    __atomic_store_n(&owly_tx_coalesce_armed, false, __ATOMIC_RELAXED);
+    __atomic_store_n(&owly_tx_coalesce_target, 0u, __ATOMIC_RELAXED);
+    owly_tx_coalesce_call = thread_call_allocate(owly_tx_coalesce_fire, NULL);
+#endif
 #ifdef OWLY_MC_BUILT
     memset(&owly_mc, 0, sizeof(owly_mc));
     {
@@ -955,6 +1105,10 @@ void rtw89_glue_remove(void)
 
     if (glue.probed) {
         glue.probed = false;
+#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+        if (owly_tx_coalesce_call)
+            thread_call_cancel_wait(owly_tx_coalesce_call);
+#endif
         rtw89_data_exit();
         glue.drv->remove(&glue.pdev);
     }
@@ -1216,6 +1370,55 @@ static struct ieee80211_hw *glue_hw(void)
 }
 
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+static void owly_peer_edca_apply(bool burst, struct ieee80211_channel *ch)
+{
+    struct ieee80211_hw *hw = glue_hw();
+    struct rtw89_m80211_local *local = hw ? hw_to_local(hw) : NULL;
+    if (!hw || !local || !local->ops || !local->ops->conf_tx || !glue.up)
+        return;
+    if (burst) {
+        if (!owly_core04c_vif || !ch || ch->band != NL80211_BAND_5GHZ)
+            return;
+        struct rtw89_vif *rvif = vif_to_rtwvif(owly_core04c_vif);
+        if (!rvif->links[0])
+            return;
+        owly_core04c_vif->bss_conf.use_short_slot = true;
+        struct ieee80211_tx_queue_params p;
+        memset(&p, 0, sizeof(p));
+        p.aifs = 2;
+        p.cw_min = 7;
+        p.cw_max = 63;
+        p.txop = 128; /* 128 * 32us = 4096us TXOP burst for back-to-back HE A-MPDUs */
+        (void)local->ops->conf_tx(hw, owly_core04c_vif, 0, IEEE80211_AC_BE, &p);
+        IOLog("RTLAirLink AWDL HE EDCA burst: AC_BE aifs=2 cw=7..63 txop=4096us\n");
+        return;
+    }
+    if (glue.vif) {
+        struct rtw89_vif *svif = vif_to_rtwvif(glue.vif);
+        if (svif->links[0] && svif->links[0]->tx_params[IEEE80211_AC_BE].cw_max > 0) {
+            struct ieee80211_tx_queue_params saved =
+                svif->links[0]->tx_params[IEEE80211_AC_BE];
+            (void)local->ops->conf_tx(hw, glue.vif, 0, IEEE80211_AC_BE, &saved);
+            IOLog("RTLAirLink AWDL HE EDCA restored: AC_BE aifs=%u cw=%u..%u txop=%u\n",
+                  (unsigned)saved.aifs, (unsigned)saved.cw_min,
+                  (unsigned)saved.cw_max, (unsigned)saved.txop);
+            return;
+        }
+    }
+    if (owly_core04c_vif) {
+        struct rtw89_vif *rvif = vif_to_rtwvif(owly_core04c_vif);
+        if (rvif->links[0]) {
+            struct ieee80211_tx_queue_params def_be;
+            memset(&def_be, 0, sizeof(def_be));
+            def_be.aifs = 3;
+            def_be.cw_min = 15;
+            def_be.cw_max = 1023;
+            def_be.txop = 0;
+            (void)local->ops->conf_tx(hw, owly_core04c_vif, 0, IEEE80211_AC_BE, &def_be);
+            IOLog("RTLAirLink AWDL HE EDCA restored: default AC_BE\n");
+        }
+    }
+}
 #include "owly_awdl_peer.inc"
 #if defined(RTW89_MACOS)
 /* Admin-triggered sampling of metadata from one peer, with a separate
@@ -2096,6 +2299,7 @@ static void glue_tx_status(void *ctx, struct sk_buff *skb)
         const uint64_t active_mac = __atomic_load_n(&owly_tx_local_mac_u64, __ATOMIC_RELAXED);
         const bool local = active_mac != 0 && owly_pack_mac6(skb->data + 10) == active_mac;
         if (local && !multicast) {
+            owly_peer_tx_data_note(skb->data + 4, done);
             if (is_amsdu)
                 owly_peer_tx_amsdu_note(done);
             if (done) {
@@ -2134,6 +2338,22 @@ static void glue_tx_status(void *ctx, struct sk_buff *skb)
                       (unsigned)is_amsdu, (unsigned)done);
         }
         __atomic_store_n(&owly_tx_reclaimed, true, __ATOMIC_RELEASE);
+    } else if (skb && skb->len >= 40u && skb->data[0] == 0xd0u &&
+               !(skb->data[4] & 1u) &&
+               !memcmp(skb->data + 16, "\x00\x25\x00\xff\x94\x73", 6) &&
+               skb->data[24] == 127u && skb->data[25] == 0x00u &&
+               skb->data[26] == 0x17u && skb->data[27] == 0xf2u &&
+               skb->data[28] == 0x08u && skb->data[29] == 0x10u &&
+               skb->data[30] == 3u &&
+               (IEEE80211_SKB_CB(skb)->flags &
+                (IEEE80211_TX_CTL_INJECTED | IEEE80211_TX_CTL_REQ_TX_STATUS)) ==
+                (IEEE80211_TX_CTL_INJECTED | IEEE80211_TX_CTL_REQ_TX_STATUS)) {
+        const bool acked = (IEEE80211_SKB_CB(skb)->flags & IEEE80211_TX_STAT_ACK) != 0;
+        IOLog("OWLY native UMI TX status: dst=..%02x:%02x acked=%u\n",
+              (unsigned)skb->data[8], (unsigned)skb->data[9], (unsigned)acked);
+        owly_notify_umi_tx_status(skb->data + 4, acked);
+        if (__atomic_load_n(&owly_tx_ring_stalled, __ATOMIC_ACQUIRE))
+            __atomic_store_n(&owly_tx_reclaimed, true, __ATOMIC_RELEASE);
     } else if (__atomic_load_n(&owly_tx_ring_stalled, __ATOMIC_ACQUIRE)) {
         __atomic_store_n(&owly_tx_reclaimed, true, __ATOMIC_RELEASE);
     }
@@ -3197,6 +3417,10 @@ static void owly_sync_pause(bool clear)
     owly_sync_state.active=false;
     owly_sync_state.due_us=0;
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+    if (owly_tx_coalesce_call)
+        thread_call_cancel(owly_tx_coalesce_call);
+    __atomic_store_n(&owly_tx_coalesce_armed, false, __ATOMIC_RELAXED);
+    __atomic_store_n(&owly_tx_coalesce_target, 0u, __ATOMIC_RELAXED);
     spin_lock(&owly_link_lock);
     owly_link_reconcile(&owly_link_state,false,NULL,0,glue_now_us());
     __atomic_store_n(&owly_tx_local_mac_u64, 0ull, __ATOMIC_RELEASE);
@@ -3209,6 +3433,9 @@ static void owly_sync_pause(bool clear)
     if (owly_core04c_vif && owly_sync_state.handed_off && local->ops->flush)
         local->ops->flush(hw,owly_core04c_vif,BIT(hw->queues)-1,false);
     if (clear) {
+#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+        owly_umi_fail_pending_locked();
+#endif
         owly_sync_reset(&owly_sync_state);
         __atomic_store_n(&owly_cfg_rssi_floor,-128,__ATOMIC_RELEASE);
     }
@@ -3558,7 +3785,7 @@ static int owly_sync_write_frame(struct ieee80211_channel *ch,const uint8_t *p,s
     lockdep_assert_wiphy(hw->wiphy);
     if(!ch || owly_awdl_away())return -EBUSY;
     band=hw->wiphy->bands[ch->band];
-    const size_t max_len = (data && ampdu) ? 5120u : OWLY_SYNC_FRAME_MAX;
+    const size_t max_len = (data && ampdu) ? OWLY_LINK_AMSDU_MAX : OWLY_SYNC_FRAME_MAX;
     if (!band || !owly_core04c_vif || n<24 || n>max_len)
         return -EOPNOTSUPP;
 #if !defined(OWLY_NATIVE_PEER_DATA) || !OWLY_NATIVE_PEER_DATA
@@ -3597,7 +3824,7 @@ static int owly_sync_write_frame(struct ieee80211_channel *ch,const uint8_t *p,s
     const bool unicast=!(p[4]&1u);
     info->flags=IEEE80211_TX_INTFL_DONT_ENCRYPT | IEEE80211_TX_CTL_NO_ACK |
                 IEEE80211_TX_CTL_INJECTED;
-    if(data && !is_qos) info->flags|=IEEE80211_TX_CTL_REQ_TX_STATUS;
+    if((data && !is_qos) || (!data && unicast)) info->flags|=IEEE80211_TX_CTL_REQ_TX_STATUS;
     if(unicast) info->flags&=~IEEE80211_TX_CTL_NO_ACK;
     if(is_qos && ampdu && unicast) info->flags|=IEEE80211_TX_CTL_AMPDU;
     info->control.vif=owly_core04c_vif;
@@ -3660,6 +3887,11 @@ static void owly_sync_work_run(struct wiphy *wiphy,struct wiphy_work *work)
     owly_link_update_locked(ch,now);
     spin_unlock(&owly_link_lock);
     owly_peer_tick(ch);
+    /* Expire/promote pending one-shot MIs outside owly_link_lock so any
+     * expiry callback never runs with the link spinlock held. */
+    now=glue_now_us();
+    owly_umi_expire_pending_locked(ch ? (uint8_t)ch->hw_value : 0u,now);
+    owly_umi_promote_locked(ch ? (uint8_t)ch->hw_value : 0u,now);
     /* Peer/BA commands can cross an AW boundary. Sample under the link
      * lock so an RX update cannot advance the peer table past this time. */
     spin_lock(&owly_link_lock);
@@ -3676,7 +3908,7 @@ static void owly_sync_work_run(struct wiphy *wiphy,struct wiphy_work *work)
         const uint8_t *destination=owly_sync_state.pending_mi_destination;
         owly_sync_state.pending_mi_ready=(destination[0]&1u) ?
             !owly_sync_state.hold_for_peer :
-            owly_link_unicast_action_tx_ready(&owly_link_state,destination,now);
+            owly_link_unicast_reply_tx_ready(&owly_link_state,destination,now);
     }
     spin_unlock(&owly_link_lock);
 #endif
@@ -3684,9 +3916,22 @@ static void owly_sync_work_run(struct wiphy *wiphy,struct wiphy_work *work)
     rc=owly_sync_frame(&owly_sync_state,now,owly_sync_txbuf,
                        sizeof(owly_sync_txbuf),&length);
     if (rc==1) {
+#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+        const bool was_unicast_umi=owly_sync_state.last_pending_mi &&
+                                   !(owly_sync_txbuf[4]&1u);
+        uint8_t umi_dst[6]={};
+        if (was_unicast_umi) memcpy(umi_dst,owly_sync_txbuf+4,6);
+#endif
         rc=owly_sync_submit(ch,owly_sync_txbuf,length,false);
         owly_sync_result(&owly_sync_state,rc);
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+        if (was_unicast_umi && rc && !owly_sync_state.pending_mi.length) {
+            IOLog("OWLY native UMI submit failed: dst=..%02x:%02x rc=%d\n",
+                  (unsigned)umi_dst[4],(unsigned)umi_dst[5],rc);
+            owly_notify_umi_tx_status(umi_dst,false);
+        }
+        if (!owly_sync_state.pending_mi.length && owly_umi_overflow_count)
+            owly_umi_promote_locked(owly_sync_state.channel,glue_now_us());
         if (owly_sync_state.last_native_mi) {
             const uint64_t count=owly_sync_state.native_mi_handed_off;
             const bool unicast=(owly_sync_txbuf[4]&1u)==0;
@@ -3707,36 +3952,48 @@ static void owly_sync_work_run(struct wiphy *wiphy,struct wiphy_work *work)
                   (unsigned)owly_sync_state.channel,(unsigned)length,rc);
     }
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
-    /* Drain up to 256 MPDUs (each carrying up to 3 A-MSDU subframes when
-     * negotiated), proactively reclaiming TXBDs/RPPs before writing and
-     * kicking the PCI doorbell every 16 A-MSDUs / 32 MPDUs to keep DMA full. */
-    const unsigned int budget = owly_peer_turbo ? 256u : 4u;
+    /* Reserve 16 TXBDs on shared ACH0 so concurrent en1 (infrastructure Wi-Fi)
+     * TX never causes stale tx_res to hit n_avail_txbd == 0, and on small-FIFO
+     * chips (RTL8852BE 192 KB SRAM) bound each burst to 128 MPDUs kicked every
+     * 8 A-MSDUs so hardware WDE/PLE pages never wedge pci txch 0. */
+    struct rtw89_dev *rtwdev = glue_hw()->priv;
+    const bool small_fifo = rtwdev && rtwdev->chip && rtwdev->chip->small_fifo_size;
+    const u32 txbd_reserve = 16u;
+    const unsigned int budget = owly_peer_turbo ? (small_fifo ? 128u : 256u) : 4u;
     unsigned int sent = 0;
     bool ring_stalled = false;
+    bool coalescing = false;
     int doorbell = -1;
-    struct rtw89_dev *rtwdev = glue_hw()->priv;
     const u8 data_ch_dma = rtw89_chip_get_ch_dma(rtwdev, RTW89_TX_QSEL_BE_0);
     const bool can_reclaim = rtwdev && rtwdev->hci.ops &&
                              rtwdev->hci.ops->check_and_reclaim_tx_resource;
     u32 tx_res = can_reclaim ?
-        rtw89_hci_check_and_reclaim_tx_resource(rtwdev, data_ch_dma) : budget;
+        rtw89_hci_check_and_reclaim_tx_resource(rtwdev, data_ch_dma) :
+        (budget + txbd_reserve);
     struct owly_link_tx_qos_peer qos_peers[OWLY_RADIO_PEERS];
     const unsigned n_qos_peers = owly_peer_fill_tx_qos(qos_peers);
+    uint8_t max_target = 0u;
+    for (unsigned qi = 0; qi < n_qos_peers; ++qi)
+        if (qos_peers[qi].valid && qos_peers[qi].max_subframes > max_target)
+            max_target = qos_peers[qi].max_subframes;
+    __atomic_store_n(&owly_tx_coalesce_target, max_target, __ATOMIC_RELEASE);
+    const uint16_t coal_us = __atomic_load_n(&owly_tx_coalesce_us, __ATOMIC_RELAXED);
+    const uint64_t drain_hold_us = (coal_us > 20u) ? (uint64_t)(coal_us - 20u) : (uint64_t)coal_us;
     __atomic_store_n(&owly_tx_work_armed, false, __ATOMIC_SEQ_CST);
     __atomic_store_n(&owly_tx_ring_stalled, false, __ATOMIC_RELAXED);
     for (unsigned int i = 0; i < budget && owly_sync_state.active; i++) {
-        if (can_reclaim && !tx_res) {
+        if (can_reclaim && tx_res <= txbd_reserve) {
             if (doorbell >= 0) {
                 rtw89_core_tx_kick_off(rtwdev, doorbell);
                 doorbell = -1;
             }
             tx_res = rtw89_hci_check_and_reclaim_tx_resource(rtwdev, data_ch_dma);
-            if (!tx_res) {
+            if (tx_res <= txbd_reserve) {
                 /* Store-then-recheck avoids a lost wakeup with NAPI RPQ. */
                 __atomic_store_n(&owly_tx_ring_stalled, true, __ATOMIC_SEQ_CST);
                 tx_res = rtw89_hci_check_and_reclaim_tx_resource(rtwdev, data_ch_dma);
-                if (!tx_res) {
-                    ++owly_tx_ring_stalls;
+                if (tx_res <= txbd_reserve) {
+                    __atomic_add_fetch(&owly_tx_ring_stalls, 1ull, __ATOMIC_RELAXED);
                     ring_stalled = true;
                     break;
                 }
@@ -3751,6 +4008,12 @@ static void owly_sync_work_run(struct wiphy *wiphy,struct wiphy_work *work)
          * trip expire()'s backward-clock peer/queue wipe. */
         spin_lock(&owly_link_lock);
         tx_now = glue_now_us();
+        if (drain_hold_us && max_target >= 2u &&
+            owly_link_should_coalesce(&owly_link_state, tx_now, max_target, drain_hold_us)) {
+            coalescing = true;
+            spin_unlock(&owly_link_lock);
+            break;
+        }
         rc = owly_link_next_tx_batch(&owly_link_state, tx_now,
                                      owly_sync_state.broadcast_mif_submitted,
                                      qos_peers, n_qos_peers,
@@ -3771,30 +4034,38 @@ static void owly_sync_work_run(struct wiphy *wiphy,struct wiphy_work *work)
         spin_unlock(&owly_link_lock);
         if (rc) {
             if (rc == -ENOSPC || rc == -ENOMEM || rc == -EBUSY) {
-                __atomic_store_n(&owly_tx_ring_stalled, true, __ATOMIC_SEQ_CST);
-                if (can_reclaim &&
-                    rtw89_hci_check_and_reclaim_tx_resource(rtwdev, data_ch_dma) > 0u) {
-                    __atomic_store_n(&owly_tx_ring_stalled, false, __ATOMIC_RELEASE);
-                    tx_res = 1u;
-                    continue;
+                if (doorbell >= 0) {
+                    rtw89_core_tx_kick_off(rtwdev, doorbell);
+                    doorbell = -1;
                 }
-                ++owly_tx_ring_stalls;
+                __atomic_store_n(&owly_tx_ring_stalled, true, __ATOMIC_SEQ_CST);
+                if (can_reclaim) {
+                    const u32 reclaimed =
+                        rtw89_hci_check_and_reclaim_tx_resource(rtwdev, data_ch_dma);
+                    if (reclaimed > txbd_reserve) {
+                        __atomic_store_n(&owly_tx_ring_stalled, false, __ATOMIC_RELEASE);
+                        tx_res = reclaimed;
+                        continue;
+                    }
+                }
+                __atomic_add_fetch(&owly_tx_ring_stalls, 1ull, __ATOMIC_RELAXED);
                 ring_stalled = true;
             }
             break;
         }
         if (is_amsdu) {
-            ++owly_tx_mpdus_amsdu;
-            owly_tx_amsdu_subframes += batched;
+            __atomic_add_fetch(&owly_tx_mpdus_amsdu, 1ull, __ATOMIC_RELAXED);
+            __atomic_add_fetch(&owly_tx_amsdu_subframes, (uint64_t)batched, __ATOMIC_RELAXED);
         } else if (is_qos) {
-            ++owly_tx_mpdus_qos;
+            __atomic_add_fetch(&owly_tx_mpdus_qos, 1ull, __ATOMIC_RELAXED);
         } else {
-            ++owly_tx_mpdus_legacy;
+            __atomic_add_fetch(&owly_tx_mpdus_legacy, 1ull, __ATOMIC_RELAXED);
         }
         if (tx_res)
             --tx_res;
         ++sent;
-        const unsigned kick_mask = is_amsdu ? 15u : 31u;
+        const unsigned kick_mask =
+            (is_amsdu && (small_fifo || length > 4900u)) ? 7u : (is_amsdu ? 15u : 31u);
         if (doorbell >= 0 && (sent & kick_mask) == 0u) {
             rtw89_core_tx_kick_off(rtwdev, doorbell);
             doorbell = -1;
@@ -3802,6 +4073,8 @@ static void owly_sync_work_run(struct wiphy *wiphy,struct wiphy_work *work)
     }
     if (doorbell >= 0)
         rtw89_core_tx_kick_off(rtwdev, doorbell);
+    if (coalescing && coal_us)
+        owly_tx_coalesce_arm(coal_us);
 #endif
     if (owly_sync_state.active) {
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
@@ -3810,13 +4083,15 @@ static void owly_sync_work_run(struct wiphy *wiphy,struct wiphy_work *work)
         spin_unlock(&owly_link_lock);
         unsigned poll_delay=owly_awdl_poll_delay_us(glue_now_us(),
             owly_sync_state.due_us,owly_sync_state.mif_due_us,
-            queued,owly_sync_state.pending_mi.length!=0,
+            queued,owly_sync_state.pending_mi.length!=0 || owly_umi_overflow_count!=0,
             owly_sync_state.hold_for_peer,owly_sync_state.peer_clock.until_next_tu);
-        if (owly_peer_turbo && queued) {
+        if (owly_peer_turbo && queued && !coalescing) {
             if (sent >= budget)
                 poll_delay = 0u;
             else if (ring_stalled)
                 poll_delay = 1000u; /* RPQ reclaim wakes immediately via glue_napi_post_poll */
+            else if (sent && __atomic_load_n(&owly_tx_work_armed, __ATOMIC_ACQUIRE))
+                poll_delay = 0u;
             else if (sent)
                 poll_delay = 250u;
         }
@@ -3897,13 +4172,24 @@ int rtw89_glue_native_output(const uint8_t *eth,size_t n)
      * Use wiphy_work_queue (spinlock-serialized) instead of touching the
      * delayed-work timer without wiphy_lock, and always wake the worker. */
     if (owly_peer_turbo && eth && n >= 55u && !(eth[0] & 1u)) {
+        const uint16_t coal_us = __atomic_load_n(&owly_tx_coalesce_us, __ATOMIC_RELAXED);
+        const uint8_t target = __atomic_load_n(&owly_tx_coalesce_target, __ATOMIC_ACQUIRE);
+        bool defer = false;
         spin_lock(&owly_link_lock);
         if (owly_link_state.active && owly_link_state.sync_enabled &&
             !owly_link_state.tx_paused) {
-            rc = owly_link_enqueue(&owly_link_state, eth, n, glue_now_us());
+            const uint64_t now = glue_now_us();
+            rc = owly_link_enqueue(&owly_link_state, eth, n, now);
+            if (!rc && coal_us && target >= 2u)
+                defer = owly_link_should_coalesce(&owly_link_state, now, target, coal_us);
             spin_unlock(&owly_link_lock);
-            if (!rc && !__atomic_exchange_n(&owly_tx_work_armed, true, __ATOMIC_ACQ_REL))
-                wiphy_work_queue(glue_hw()->wiphy, &owly_sync_work.work);
+            if (!rc) {
+                if (defer) {
+                    owly_tx_coalesce_arm(coal_us);
+                } else if (!__atomic_exchange_n(&owly_tx_work_armed, true, __ATOMIC_ACQ_REL)) {
+                    wiphy_work_queue(glue_hw()->wiphy, &owly_sync_work.work);
+                }
+            }
             return rc;
         }
         spin_unlock(&owly_link_lock);
@@ -4033,6 +4319,9 @@ int rtw89_glue_awdl_config(bool set,unsigned number,void *data)
         if (number==135)
             __atomic_store_n(&owly_cfg_rssi_floor,owly_sync_state.native.peer_rssi,__ATOMIC_RELEASE);
         if (number==134 && !owly_sync_state.native.sync.state) {
+#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+            owly_umi_fail_pending_locked();
+#endif
             owly_sync_request(&owly_sync_state,false);
             owly_sync_pause(false);
         } else {
@@ -4057,6 +4346,10 @@ int rtw89_glue_awdl_sync_template(const uint8_t *bytes,size_t length)
     mutex_lock(&glue.cmd_lock); wiphy_lock(glue_hw()->wiphy);
     if (!owly_core04c_vif || !glue.up) rc=-ENETDOWN;
     else {
+#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+        if (!length || memcmp(owly_sync_state.mac,owly_core04c_vif->addr,6))
+            owly_umi_fail_pending_locked();
+#endif
         rc=owly_sync_template(&owly_sync_state,bytes,length,owly_core04c_vif->addr);
         if (rc) rc=-EINVAL;
         if (!rc) {
@@ -4083,15 +4376,31 @@ int rtw89_glue_awdl_mi(bool automatic,const uint8_t destination[6],
     int rc=-ENETDOWN;
     if (ch || (automatic && glue.up && owly_core04c_vif)) {
         static size_t described_len;
+        const uint64_t now=glue_now_us();
+        const uint8_t bound_ch=ch ? (uint8_t)ch->hw_value : 0u;
         if (bytes && (!automatic || length != described_len)) {
             if (automatic) described_len = length;
             owly_mi_describe(automatic ? "ours" : "ours-1x", owly_core04c_vif->addr, bytes, length);
         }
-        rc=owly_sync_mi(&owly_sync_state,automatic,destination,bytes,length,
-                        owly_core04c_vif->addr,ch ? (uint8_t)ch->hw_value : 0,glue_now_us());
-        if (rc==OWLY_MI_BUSY) rc=-ENOBUFS;
-        else if (rc) rc=-EINVAL;
-        else owly_sync_recheck();
+        if (!automatic) {
+            owly_umi_expire_pending_locked(bound_ch,now);
+            owly_umi_promote_locked(bound_ch,now);
+        }
+        if (!automatic && owly_sync_state.pending_mi.length) {
+            rc=owly_umi_overflow_push_locked(destination,bytes,length,
+                                             owly_core04c_vif->addr,bound_ch,now);
+        } else {
+            rc=owly_sync_mi(&owly_sync_state,automatic,destination,bytes,length,
+                            owly_core04c_vif->addr,bound_ch,now);
+            if (rc==OWLY_MI_BUSY) rc=-ENOBUFS;
+            else if (rc) rc=-EINVAL;
+        }
+        if (!rc) {
+            owly_sync_recheck();
+            if (owly_sync_state.active &&
+                (!automatic || owly_sync_state.mif_due_us<=now))
+                wiphy_delayed_work_queue(wiphy,&owly_sync_work,0);
+        }
     }
     wiphy_unlock(wiphy);
     mutex_unlock(&glue.cmd_lock);
@@ -4108,6 +4417,10 @@ static int owly_set_sync_enabled(bool enabled,bool vif_disabled)
     mutex_lock(&glue.cmd_lock); wiphy_lock(glue_hw()->wiphy);
     if (enabled && (!owly_core04c_vif || !glue.up)) rc=-ENETDOWN;
     else {
+#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+        if (!enabled)
+            owly_umi_fail_pending_locked();
+#endif
         owly_sync_request(&owly_sync_state,enabled);
         if (!enabled) {
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
@@ -4184,6 +4497,101 @@ int rtw89_glue_awdl_turbo(bool enabled)
     mutex_unlock(&glue.cmd_lock);
     return 0;
 }
+
+int rtw89_glue_awdl_he(bool enabled)
+{
+    if (!glue.active || !glue.probed) return -ENODEV;
+    struct ieee80211_hw *hw = glue_hw();
+    mutex_lock(&glue.cmd_lock);
+    wiphy_lock(hw->wiphy);
+    if (enabled)
+        owly_peer_reset_he_fallback();
+    if (owly_peer_he != enabled) {
+        owly_peer_he = enabled;
+        owly_peer_check_us = 0;
+        if (!enabled && owly_peer_edca_burst) {
+            owly_peer_edca_apply(false, NULL);
+            owly_peer_edca_burst = false;
+        }
+        if (owly_sync_state.active)
+            wiphy_delayed_work_queue(hw->wiphy, &owly_sync_work, 0);
+        IOLog("RTLAirLink AWDL experimental 802.11ax HE-SU %s\n",
+              enabled ? "enabled" : "disabled");
+    } else if (enabled) {
+        owly_peer_check_us = 0;
+        if (owly_sync_state.active)
+            wiphy_delayed_work_queue(hw->wiphy, &owly_sync_work, 0);
+    }
+    wiphy_unlock(hw->wiphy);
+    mutex_unlock(&glue.cmd_lock);
+    return 0;
+}
+
+int rtw89_glue_awdl_amsdu(uint8_t max_subframes)
+{
+    if (!glue.active || !glue.probed) return -ENODEV;
+    if (max_subframes != 0u && (max_subframes < 3u || max_subframes > OWLY_LINK_AMSDU_SUBFRAMES))
+        return -EINVAL;
+    struct ieee80211_hw *hw = glue_hw();
+    mutex_lock(&glue.cmd_lock);
+    wiphy_lock(hw->wiphy);
+    owly_peer_amsdu_cap = max_subframes;
+    IOLog("RTLAirLink AWDL TX A-MSDU subframe cap: %s%u\n",
+          max_subframes ? "" : "auto/", (unsigned)max_subframes);
+    wiphy_unlock(hw->wiphy);
+    mutex_unlock(&glue.cmd_lock);
+    return 0;
+}
+
+int rtw89_glue_awdl_txop(bool enabled)
+{
+    if (!glue.active || !glue.probed) return -ENODEV;
+    struct ieee80211_hw *hw = glue_hw();
+    mutex_lock(&glue.cmd_lock);
+    wiphy_lock(hw->wiphy);
+    if (owly_peer_txop != enabled) {
+        owly_peer_txop = enabled;
+        owly_peer_check_us = 0;
+        if (!enabled && owly_peer_edca_burst) {
+            owly_peer_edca_apply(false, NULL);
+            owly_peer_edca_burst = false;
+        }
+        if (owly_sync_state.active)
+            wiphy_delayed_work_queue(hw->wiphy, &owly_sync_work, 0);
+        IOLog("RTLAirLink AWDL HE EDCA TXOP burst %s\n",
+              enabled ? "enabled" : "disabled");
+    }
+    wiphy_unlock(hw->wiphy);
+    mutex_unlock(&glue.cmd_lock);
+    return 0;
+}
+
+int rtw89_glue_awdl_coalesce(uint16_t usecs)
+{
+    if (!glue.active || !glue.probed) return -ENODEV;
+    if (usecs > 500u) return -EINVAL;
+    __atomic_store_n(&owly_tx_coalesce_us, usecs, __ATOMIC_RELEASE);
+    if (!usecs && owly_tx_coalesce_call) {
+        thread_call_cancel(owly_tx_coalesce_call);
+        __atomic_store_n(&owly_tx_coalesce_armed, false, __ATOMIC_SEQ_CST);
+        if (glue.up && !__atomic_exchange_n(&owly_tx_work_armed, true, __ATOMIC_ACQ_REL))
+            wiphy_work_queue(glue_hw()->wiphy, &owly_sync_work.work);
+    }
+    IOLog("RTLAirLink AWDL TX micro-coalescing: %u us\n", (unsigned)usecs);
+    return 0;
+}
+
+void rtw89_glue_awdl_tx_stats(struct rtw89_glue_awdl_tx_stats *out)
+{
+    if (!out) return;
+    out->mpdus_amsdu = __atomic_load_n(&owly_tx_mpdus_amsdu, __ATOMIC_RELAXED);
+    out->amsdu_subframes = __atomic_load_n(&owly_tx_amsdu_subframes, __ATOMIC_RELAXED);
+    out->mpdus_qos = __atomic_load_n(&owly_tx_mpdus_qos, __ATOMIC_RELAXED);
+    out->mpdus_legacy = __atomic_load_n(&owly_tx_mpdus_legacy, __ATOMIC_RELAXED);
+    out->ring_stalls = __atomic_load_n(&owly_tx_ring_stalls, __ATOMIC_RELAXED);
+    out->coalesce_waits = __atomic_load_n(&owly_tx_coalesce_waits, __ATOMIC_RELAXED);
+    out->coalesce_us = __atomic_load_n(&owly_tx_coalesce_us, __ATOMIC_RELAXED);
+}
 #endif
 
 int rtw89_glue_awdl_sync_status(struct rtw89_glue_awdl_sync_status *out)
@@ -4204,13 +4612,15 @@ int rtw89_glue_awdl_sync_status(struct rtw89_glue_awdl_sync_status *out)
     out->handed_off=owly_sync_state.handed_off; out->failed=owly_sync_state.failed;
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
     out->native_mi_handed_off=owly_sync_state.native_mi_handed_off;
-    out->tx_mpdus_amsdu=owly_tx_mpdus_amsdu;
-    out->tx_amsdu_subframes=owly_tx_amsdu_subframes;
-    out->tx_mpdus_qos=owly_tx_mpdus_qos;
-    out->tx_mpdus_legacy=owly_tx_mpdus_legacy;
-    out->tx_ring_stalls=owly_tx_ring_stalls;
+    out->tx_mpdus_amsdu=__atomic_load_n(&owly_tx_mpdus_amsdu,__ATOMIC_RELAXED);
+    out->tx_amsdu_subframes=__atomic_load_n(&owly_tx_amsdu_subframes,__ATOMIC_RELAXED);
+    out->tx_mpdus_qos=__atomic_load_n(&owly_tx_mpdus_qos,__ATOMIC_RELAXED);
+    out->tx_mpdus_legacy=__atomic_load_n(&owly_tx_mpdus_legacy,__ATOMIC_RELAXED);
+    out->tx_ring_stalls=__atomic_load_n(&owly_tx_ring_stalls,__ATOMIC_RELAXED);
     owly_peer_tx_diag(&out->tx_ba_state,&out->tx_ba_amsdu,
-                      &out->tx_amsdu_fallback,&out->tx_peer_rate_mbps);
+                      &out->tx_amsdu_fallback,&out->tx_he_enabled,
+                      &out->tx_peer_mode,&out->tx_peer_mcs,
+                      &out->tx_peer_rate_mbps);
 #endif
     out->skipped=owly_sync_state.skipped;
     out->config_mask=owly_sync_state.native.committed;
@@ -4375,8 +4785,14 @@ static int glue_up_locked(void)
     __atomic_store_n(&owly_tx_ring_stalled, false, __ATOMIC_RELAXED);
     __atomic_store_n(&owly_tx_reclaimed, false, __ATOMIC_RELAXED);
     __atomic_store_n(&owly_tx_work_armed, false, __ATOMIC_RELAXED);
-    owly_tx_mpdus_amsdu = owly_tx_amsdu_subframes = owly_tx_mpdus_qos = 0;
-    owly_tx_mpdus_legacy = owly_tx_ring_stalls = 0;
+    __atomic_store_n(&owly_tx_coalesce_armed, false, __ATOMIC_RELAXED);
+    __atomic_store_n(&owly_tx_coalesce_target, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&owly_tx_coalesce_waits, 0ull, __ATOMIC_RELAXED);
+    __atomic_store_n(&owly_tx_mpdus_amsdu, 0ull, __ATOMIC_RELAXED);
+    __atomic_store_n(&owly_tx_amsdu_subframes, 0ull, __ATOMIC_RELAXED);
+    __atomic_store_n(&owly_tx_mpdus_qos, 0ull, __ATOMIC_RELAXED);
+    __atomic_store_n(&owly_tx_mpdus_legacy, 0ull, __ATOMIC_RELAXED);
+    __atomic_store_n(&owly_tx_ring_stalls, 0ull, __ATOMIC_RELAXED);
 #endif
 #endif
     /* OWLY_PHASE_P_OTHER_BSS_BEGIN

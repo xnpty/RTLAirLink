@@ -495,6 +495,7 @@ bool RTLAirLink::start(IOService *provider)
     platform.awdl_rx_ipv6 = awdlRxIPv6;
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
     platform.native_rx = nativeRx;
+    platform.native_umi_tx_status = nativeUmiTxStatus;
 #endif
 #endif
     platform.tx_wake = txWake;
@@ -763,6 +764,20 @@ IOReturn RTLAirLink::setProperties(OSObject *properties)
             return kIOReturnNoMemory;
         setProperty("RTW89 Log", s);
         s->release();
+#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+        if (_probed) {
+            struct rtw89_glue_awdl_tx_stats ts = {};
+            rtw89_glue_awdl_tx_stats(&ts);
+            setProperty("OwlyNativeTXMPDUsAMSDU", ts.mpdus_amsdu, 64);
+            setProperty("OwlyNativeTXAMSDUSubframes", ts.amsdu_subframes, 64);
+            setProperty("OwlyNativeTXMPDUsQoS", ts.mpdus_qos, 64);
+            setProperty("OwlyNativeTXMPDUsLegacy", ts.mpdus_legacy, 64);
+            setProperty("OwlyNativeTXRingStalls", ts.ring_stalls, 64);
+            setProperty("OwlyNativeTXCoalesceWaits", ts.coalesce_waits, 64);
+            setProperty("OwlyNativeAWDLCoalesceUS",
+                        static_cast<unsigned long long>(ts.coalesce_us), 32);
+        }
+#endif
         return kIOReturnSuccess;
     }
 
@@ -803,6 +818,34 @@ IOReturn RTLAirLink::setProperties(OSObject *properties)
         ret = rtw89_glue_awdl_action_rssi(command->isEqualTo("awdl-rssi-on"));
     } else if (command->isEqualTo("awdl-turbo-on") || command->isEqualTo("awdl-turbo-off")) {
         ret = rtw89_glue_awdl_turbo(command->isEqualTo("awdl-turbo-on"));
+    } else if (command->isEqualTo("awdl-he-on") || command->isEqualTo("awdl-he-off")) {
+        bool on = command->isEqualTo("awdl-he-on");
+        ret = rtw89_glue_awdl_he(on);
+        if (!ret)
+            setProperty("OwlyNativeAWDLHE", on);
+    } else if (command->isEqualTo("awdl-amsdu-auto") || command->isEqualTo("awdl-amsdu-3") ||
+               command->isEqualTo("awdl-amsdu-4") || command->isEqualTo("awdl-amsdu-5")) {
+        uint8_t cap = command->isEqualTo("awdl-amsdu-3") ? 3u :
+                      command->isEqualTo("awdl-amsdu-4") ? 4u :
+                      command->isEqualTo("awdl-amsdu-5") ? 5u : 0u;
+        ret = rtw89_glue_awdl_amsdu(cap);
+        if (!ret)
+            setProperty("OwlyNativeAWDLAMSDUCap", static_cast<unsigned long long>(cap), 32);
+    } else if (command->isEqualTo("awdl-txop-on") || command->isEqualTo("awdl-txop-off")) {
+        bool on = command->isEqualTo("awdl-txop-on");
+        ret = rtw89_glue_awdl_txop(on);
+        if (!ret)
+            setProperty("OwlyNativeAWDLTXOP", on);
+    } else if (command->isEqualTo("awdl-coalesce")) {
+        OSNumber *usNum = OSDynamicCast(OSNumber, dict->getObject("RTW89AWDLCoalesceUS"));
+        if (!usNum || usNum->unsigned32BitValue() > 500u) {
+            result = kIOReturnBadArgument;
+        } else {
+            uint16_t us = static_cast<uint16_t>(usNum->unsigned32BitValue());
+            ret = rtw89_glue_awdl_coalesce(us);
+            if (!ret)
+                setProperty("OwlyNativeAWDLCoalesceUS", static_cast<unsigned long long>(us), 32);
+        }
 #endif
     } else if (command->isEqualTo("up")) {
         LOG("radio up");

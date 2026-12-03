@@ -21,7 +21,17 @@ int main(void){
  /* Outbound TX ADDBA Request advertises Immediate BA + A-MSDU Supported. */
  assert(owly_ba_request_frame(peer,own,5,0,64,0x123,7,out)==33);
  assert(owly_ba_le16(out+27)==(3|(0<<2)|(64<<6)) && owly_ba_le16(out+31)==(0x123u<<4));
- owly_ba_put16(f+27,(uint16_t)(3|(7<<2)|(128<<6)));
+ /* HE 128-MPDU TX ADDBA Request + ADDBA Extension IE, plus 128-window response parsing. */
+ uint8_t he_req[36];
+ assert(owly_ba_request_frame(peer,own,6,0,128,0x456,8,he_req)==33);
+ assert(owly_ba_append_he_ext(he_req,33)==36 && he_req[33]==159 && he_req[34]==1 && he_req[35]==1);
+ assert(owly_ba_le16(he_req+27)==(3|(0<<2)|(128<<6)));
+ assert(!owly_ba_request_frame(peer,own,6,0,129,0x456,8,he_req));
+ f[25]=1;f[26]=6;owly_ba_put16(f+27,0);owly_ba_put16(f+29,(uint16_t)(3|(0<<2)|(128<<6)));owly_ba_put16(f+31,0);
+ assert(owly_ba_parse(f,33,own,&r) && r.action==1 && r.window==128 && r.immediate);
+ owly_ba_put16(f+29,(uint16_t)(3|(0<<2)|(256<<6)));
+ assert(owly_ba_parse(f,33,own,&r) && r.action==1 && r.window==128);
+ f[25]=0;f[26]=19;owly_ba_put16(f+27,(uint16_t)(3|(7<<2)|(128<<6)));owly_ba_put16(f+29,911);owly_ba_put16(f+31,4093<<4);
  for(unsigned n=0;n<33;n++)assert(!owly_ba_parse(f,n,own,&r));
  for(unsigned bit=0;bit<8;bit++)if((1u<<bit)&0x47){f[1]=(uint8_t)(1u<<bit);assert(!owly_ba_parse(f,33,own,&r));f[1]=0;}
  f[4]^=2;assert(!owly_ba_parse(f,33,own,&r));f[4]^=2;f[16]^=1;assert(!owly_ba_parse(f,33,own,&r));f[16]^=1;

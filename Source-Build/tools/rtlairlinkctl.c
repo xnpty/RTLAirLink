@@ -88,6 +88,25 @@ static kern_return_t send_command(io_service_t service, const char *command)
     return send_request(service, command, NULL, NULL, NULL);
 }
 
+static kern_return_t send_u32_command(io_service_t service, const char *command,
+                                      CFStringRef key, uint32_t num)
+{
+    CFStringRef value = CFStringCreateWithCString(NULL, command, kCFStringEncodingUTF8);
+    CFNumberRef cfnum = CFNumberCreate(NULL, kCFNumberSInt32Type, &num);
+    CFMutableDictionaryRef dict = CFDictionaryCreateMutable(NULL, 2,
+                                                            &kCFTypeDictionaryKeyCallBacks,
+                                                            &kCFTypeDictionaryValueCallBacks);
+    kern_return_t kr;
+
+    CFDictionarySetValue(dict, CFSTR("RTW89Command"), value);
+    CFDictionarySetValue(dict, key, cfnum);
+    kr = IORegistryEntrySetCFProperties(service, dict);
+    CFRelease(dict);
+    CFRelease(cfnum);
+    CFRelease(value);
+    return kr;
+}
+
 static long get_long(io_service_t service, CFStringRef key)
 {
     CFTypeRef v = IORegistryEntryCreateCFProperty(service, key, NULL, 0);
@@ -490,6 +509,86 @@ int main(int argc, char **argv)
             return 1;
         }
         printf("AWDL turbo %s\n", argv[2]);
+        return 0;
+    }
+
+    if (!strcmp(command, "awdl-he")) {
+        if (argc != 3 || (strcmp(argv[2], "on") && strcmp(argv[2], "off"))) {
+            fprintf(stderr, "usage: rtlairlinkctl awdl-he on|off\n");
+            return 2;
+        }
+        kr = send_command(service, !strcmp(argv[2], "on") ? "awdl-he-on" : "awdl-he-off");
+        if (kr != KERN_SUCCESS) {
+            fprintf(stderr, "awdl-he failed: 0x%x%s\n", kr,
+                    kr == kIOReturnNotPrivileged ? " (run with sudo)" : "");
+            return 1;
+        }
+        printf("AWDL experimental 802.11ax HE-SU %s\n", argv[2]);
+        return 0;
+    }
+
+    if (!strcmp(command, "awdl-amsdu")) {
+        const char *wire = NULL;
+        if (argc == 3) {
+            if (!strcmp(argv[2], "auto")) wire = "awdl-amsdu-auto";
+            else if (!strcmp(argv[2], "3")) wire = "awdl-amsdu-3";
+            else if (!strcmp(argv[2], "4")) wire = "awdl-amsdu-4";
+            else if (!strcmp(argv[2], "5")) wire = "awdl-amsdu-5";
+        }
+        if (!wire) {
+            fprintf(stderr, "usage: rtlairlinkctl awdl-amsdu auto|3|4|5\n");
+            return 2;
+        }
+        kr = send_command(service, wire);
+        if (kr != KERN_SUCCESS) {
+            fprintf(stderr, "awdl-amsdu failed: 0x%x%s\n", kr,
+                    kr == kIOReturnNotPrivileged ? " (run with sudo)" : "");
+            return 1;
+        }
+        printf("AWDL TX A-MSDU cap %s\n", argv[2]);
+        return 0;
+    }
+
+    if (!strcmp(command, "awdl-txop")) {
+        if (argc != 3 || (strcmp(argv[2], "on") && strcmp(argv[2], "off"))) {
+            fprintf(stderr, "usage: rtlairlinkctl awdl-txop on|off\n");
+            return 2;
+        }
+        kr = send_command(service, !strcmp(argv[2], "on") ? "awdl-txop-on" : "awdl-txop-off");
+        if (kr != KERN_SUCCESS) {
+            fprintf(stderr, "awdl-txop failed: 0x%x%s\n", kr,
+                    kr == kIOReturnNotPrivileged ? " (run with sudo)" : "");
+            return 1;
+        }
+        printf("AWDL HE EDCA TXOP burst %s\n", argv[2]);
+        return 0;
+    }
+
+    if (!strcmp(command, "awdl-coalesce")) {
+        unsigned long us = 0;
+        bool ok = false;
+        if (argc == 3) {
+            if (!strcmp(argv[2], "off")) {
+                us = 0;
+                ok = true;
+            } else {
+                char *end = NULL;
+                us = strtoul(argv[2], &end, 10);
+                ok = end && *end == '\0' && argv[2][0] != '\0' && us <= 500ul;
+            }
+        }
+        if (!ok) {
+            fprintf(stderr, "usage: rtlairlinkctl awdl-coalesce off|0..500\n");
+            return 2;
+        }
+        kr = send_u32_command(service, "awdl-coalesce", CFSTR("RTW89AWDLCoalesceUS"),
+                              (uint32_t)us);
+        if (kr != KERN_SUCCESS) {
+            fprintf(stderr, "awdl-coalesce failed: 0x%x%s\n", kr,
+                    kr == kIOReturnNotPrivileged ? " (run with sudo)" : "");
+            return 1;
+        }
+        printf("AWDL TX micro-coalescing %lu us\n", us);
         return 0;
     }
 

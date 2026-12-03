@@ -1,39 +1,37 @@
-# RTLAirLink v0.4.0
+# RTLAirLink v0.5.0
 
 Native AWDL research, design, and implementation by Anh Tài (xnpty) in Owly/RTLAirLink. [Credits and source history](../CREDITS.md)
 
 ## What's New
 
-- **Symmetric ~59.2 MB/s Wire AirDrop (Mac ↔ iPhone):**
-  - Expanded native AWDL TX queue to **4096 frames**, added proactive PCI TXBD/RPP reclamation, lock-free TX status accounting, 256-MPDU burst draining with batched PCI doorbells, and coalesced TX wakeups.
-  - Added adaptive **bidirectional 3-subframe A-MSDU** (`4900 B` max MPDU over 64-MPDU hardware A-MPDU) with automatic ACK verification and rate-aware fallback.
-  - Both directions now hit **59.2 MB/s wire (~49–50 MB/s end-to-end)** on RTL8852BE ↔ iPhone 13 with **`0` TX refused** and **`0` TX expired**.
-- **Smooth iPhone Mirroring (AWDL RTG Peer Cache + `rtlairlink-rtgd`):**
-  - Implemented `APPLE80211_IOC_PEER_CACHE_MAXIMUM_SIZE (130)` (`{1, 32}`), `APPLE80211_IOC_PEER_CACHE_CONTROL (143)` (`ADD_IND=1` / `DELETE_IND=3`), and expedited async `reportDataPathEvents(0x33)` in `RTLAirLinkFront` (`OwlyNativePeerDataRevision = 8`), fixing `SIOCSA80211 type=164` (`EIO`) failures during AWDL traffic registration.
-  - Added the lightweight C daemon **`rtlairlink-rtgd`** (`/usr/local/libexec/rtlairlink-rtgd` + LaunchDaemon) that monitors active `iPhone Mirroring` sockets on `awdl0`, enables AWDL RTG (`shared_slots = 0xffff`, 16/16 slots; iPhone replies TLV `31:17` in ~29 ms) to eliminate 196–262 ms off-channel FPS stutters (`0x8e87`), and cleanly releases RTG when Mirroring closes. *(Enabling iPhone Mirroring on Hackintosh uses [Mirra](https://github.com/eiyuumiru/Mirra) — credits to **eiyuumiru** and **Dino-VN**.)*
-- **All-in-One Release & One-Command OpenCore Installer:**
-  - `RTLAirLink-v0.4.0-x86_64.zip` now bundles all required Tahoe-verified kexts (`Lilu.kext`, `RTLAirBridge.kext`, `IOSkywalkFamily.kext`, `IO80211FamilyLegacy.kext`, `AMFIPass.kext`, `RTLAirLink.kext` + `RTLAirLinkFront.kext`, optional Realtek USB Bluetooth kexts), `ocvalidate`, `rtlairlinkctl`, and `rtlairlink-rtgd`.
-  - One-command installer (`curl -fsSL .../install-rtlairlink.sh | bash`) backs up your EFI, installs or replaces required kexts, sorts `Kernel → Add` into exact load order, configures `Kernel → Block`, `SecureBootModel`, and `boot-args`, validates with `ocvalidate`, and optionally installs `rtlairlink-rtgd`.
+- **Native 802.11ax HE-SU AWDL AirDrop (enabled by default at boot):**
+  - Upgrades 5 GHz 80 MHz 2×2 AWDL peer TX to **802.11ax HE-SU** (`MCS 0–11`, ramping up to **`1,200.9 Mbps` PHY** / 1024-QAM on RTL8852BE ↔ iPhone 13) with automatic `AC_BE` TXOP burst (`aifs=2 cw=7..63 txop=4096us`) while an HE peer is active and automatic EDCA restoration (`aifs=3 cw=15..1023 txop=0`) on idle.
+  - Achieves **`65.40 MB/s` end-to-end (`76.2 MB/s` payload wire / `77.9 MB/s` QUIC wire, `0 / 192,070` lost packets)** over HTTP/3 QUIC, **`62.69 MB/s` end-to-end (`73.1 MB/s` wire, `1 / 196,329` lost)** over HTTP/1.1 TCP, and **`52.47 MB/s` end-to-end (`58.6 MB/s` payload wire)** in routerless peer-to-peer mode.
+- **Automatic Per-Peer HE (Wi-Fi 6) → VHT80 (Wi-Fi 5 / 802.11ac) Fallback:**
+  - Automatically verifies Wi-Fi 6 peers (`HE-SU verified`, zero hot-path locking/overhead once confirmed).
+  - Automatically demotes older 802.11ac-only Apple peers (e.g. iPhone X/XS/8, Intel Macs) to full **`VHT80` (802.11ac, `866.7 Mbps`, 64-MPDU BA + `4,900 B` A-MSDU)** if firmware RA collapses to legacy OFDM / bottom MCS or sustained un-ACKed HE frames span `>= 150 ms` at good signal (`>= -78 dBm`), while staying immune to brief channel hops and weak RSSI and isolating Wi-Fi 5 peers from concurrent Wi-Fi 6 peers.
+- **HTTP/3 QUIC TX Micro-Coalescing (`180 µs`, default ON):**
+  - Uses a `thread_call`-backed microsecond coalescer (`owly_link_should_coalesce`) to pack single-packet userspace QUIC sends into full 3-subframe A-MSDUs (`2.984–2.999` subframes/MPDU) while immediately bypassing small ACKs/control (`< 1024 B`), multicast, multi-peer, and aged frames — lifting HTTP/3 QUIC AirDrop from ~`24.5 MB/s` to **`65.40 MB/s`**.
+- **Chip-Aware A-MSDU Cap & Zero-Hang TXBD Protection:**
+  - Caps automatic A-MSDU size against `rtwdev->chip->max_amsdu_limit` (`4,900 B` / 3 subframes on `192 KB` small-FIFO `RTL8852BE`, automatically scaling up to `7,800 B` / 5 subframes on large-FIFO chips like RTL8852C/8922A).
+  - Reserves `16` TXBD slots for concurrent `en1` traffic, paces `small_fifo` bursts/doorbells, and flushes pending PCI doorbells before every TXBD reclaim (including `-ENOSPC`), eliminating `no available TXBD` / `timed out to flush pci txch: 0` hangs (**`0` TX drops / `0` `Oerrs`** across >`2.3 GB` of consecutive transfers).
+- **Fast `500 ms` ADDBA Timeout Recovery & New `rtlairlinkctl` Controls:**
+  - Splits TX ADDBA retry cooldown into **`500 ms`** on timeout vs **`5 s`** on explicit peer decline, and limits `win=128` ADDBA Extension IE probe to `try=1` before falling back to standard 33-byte `64-MPDU`, eliminating 5-second legacy fallback stalls (`< 0.1%` legacy frames).
+  - Adds runtime toggles `rtlairlinkctl awdl-he on|off`, `awdl-amsdu auto|3|4|5`, `awdl-txop on|off`, `awdl-coalesce off|0..500`, and lock-free A-MSDU / coalescing / ring-stall telemetry in `ioreg`.
 
-## Bug Fixes (since v0.3.0)
+## Live Benchmarks (`awdl0` on RTL8852BE ↔ iPhone 13, ~269 MB file, macOS Tahoe 25G241)
 
-- **Fixed TX timestamp lock race wiping active peers:** Sampled `tx_now` strictly inside `owly_link_lock` so concurrent `owly_link_enqueue()` calls cannot advance `last_now_us` ahead of the drain loop and trigger backward-clock peer/queue resets.
-- **Fixed standalone 5 GHz AWDL bringup & `SET 120` `ENXIO` race:** Fixed standalone 5 GHz VHT80 activation, multicast port/RX handling, and standalone BTC coexistence so AirDrop works reliably even without an associated AP.
-- **Fixed VN 5 GHz regulatory TX power & disabled broken HW RTS on AWDL peers:** Overrode restrictive firmware VN 5 GHz regd limits and turned off hardware RTS/CTS for AWDL NoDS/AD_HOC peers while keeping 12 HW retries with firmware rate fallback.
-- **Fixed multichannel `ch149 ↔ ch6` ping-pong & mid-transfer background scans:** Prevented unnecessary channel bounces and deferred background scans during active unicast AWDL transfers.
-- **Fixed RX BlockAck CAM shadowing & RX DMA reorder stalls:** Prevented standalone Port 0 CAM entries from shadowing per-peer RX BlockAck, tuned RX DMA sync/ring + BA hole timeout, added active-RX slot continuation, and improved TX ADDBA recovery + UMI `0x45` reporting.
+| Test | v0.4.0 (VHT80) | **v0.5.0 (802.11ax HE-SU)** |
+| --- | --- | --- |
+| AirDrop Mac → iPhone (HTTP/3 QUIC, with router) | ~24–49 MB/s e2e | **65.40 MB/s e2e / 76.2 MB/s wire** (`4.116 s`, `0 / 192,070` lost, `0` PTOs) |
+| AirDrop Mac → iPhone (HTTP/1.1 TCP, with router) | ~49–55 MB/s e2e (59.2 MB/s wire) | **62.69 MB/s e2e / 73.1 MB/s wire** (`4.293 s`, `1 / 196,329` lost, `99.96%` 3-sub A-MSDU) |
+| AirDrop Mac → iPhone (HTTP/3 QUIC, routerless P2P) | — | **52.47 MB/s e2e / 58.6 MB/s wire** (`5.130 s`, `RTT 8 ms`) |
+| AirDrop iPhone → Mac (HTTP/3 QUIC, router & routerless) | 49.8 MB/s e2e (59.2 MB/s wire) | **44.62–61.06 MB/s e2e** (`0` `Ierrs`, `0` out-of-order, `2 ms` delta router vs routerless) |
+| iPhone Mirroring (auto-RTG via `rtlairlink-rtgd`) | Smooth 60 fps (`0xffff`) | **Smooth 60 fps** (`shared_slots=0xffff` 16/16; requires [Mirra](https://github.com/eiyuumiru/Mirra)) |
 
 ## Supported Realtek Cards
 
-- **RTL8852BE** (`10ec:b852`, `10ec:b85b`): **Tested & Verified** on macOS Tahoe 25G241 (Wi-Fi 6 + AirDrop + iPhone Mirroring).
+- **RTL8852BE** (`10ec:b852`, `10ec:b85b`): **Tested & Verified** on macOS Tahoe 25G241 (Wi-Fi 6 + HE-SU AirDrop + full Apple Continuity: Handoff, Universal Clipboard, Continuity Camera, Instant Hotspot, Sidecar, and iPhone Mirroring).
 - **RTL8851BE** (`10ec:b851`), **RTL8852AE** (`10ec:8852`, `10ec:a85a`), **RTL8852BTE** (`10ec:b520`), **RTL8852CE** (`10ec:c852`), **RTL8922AE** (`10ec:8922`, `10ec:892b`), **RTL8922DE** (`10ec:892d`, `10ec:882d`, `10ec:895d`): **Untested — Wi-Fi is untested and AirDrop / AWDL may not work.**
-
-## Live Benchmarks (`awdl0` on RTL8852BE, macOS Tahoe 25G241)
-
-| Test (RTL8852BE ↔ iPhone 13) | v0.3.0 | **v0.4.0** |
-| --- | --- | --- |
-| AirDrop Mac → iPhone (186 MB wire) | 50.77 MB/s | **59.2 MB/s wire** (~49.1 MB/s e2e, `3.142 s`, `0` refused/expired) |
-| AirDrop iPhone → Mac (186 MB wire) | 16.95 MB/s | **59.2 MB/s wire** (~49.8 MB/s e2e, `3.144 s`, `0` reorder timeouts) |
-| iPhone Mirroring online video | Periodic 196–262 ms stutter (`0x8e87`) | **Smooth 60 fps** (`shared_slots=0xffff` 16/16 via auto-RTG) |
 
 [Verification details](STATUS.md) · [Installation guide](INSTALL.md) · [Hướng dẫn tiếng Việt](../README_VI.md)

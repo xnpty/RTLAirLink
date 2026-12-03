@@ -1,5 +1,13 @@
 # RTLAirLink modifications
 
+## 2026-12-03 (v0.5.0)
+
+- **Native 802.11ax HE-SU AWDL TX (`up to 65.4 MB/s e2e / 76.2 MB/s wire`):** Enabled 802.11ax HE-SU (`MCS 0–11`, up to `1,200.9 Mbps` PHY on 5 GHz 80 MHz 2×2) by default at boot for AWDL peers, with automatic `AC_BE` TXOP burst (`aifs=2 cw=7..63 txop=4096us`) while an HE peer is active and clean EDCA restoration on idle.
+- **Automatic per-peer HE (ax) → VHT80 (ac) fallback:** Added per-peer HE-SU verification (`HE-SU verified`) and automatic fallback to full `VHT80` (`802.11ac`, `866.7 Mbps`) when talking to 802.11ac-only Apple peers (triggered on firmware RA collapse to legacy OFDM / bottom MCS or sustained un-ACKed HE frames over `>= 150 ms` at good RSSI, with immunity to short AW hops and weak signal, and full isolation between simultaneous Wi-Fi 6 and Wi-Fi 5 peers).
+- **HTTP/3 QUIC micro-coalescing (`180 µs`, default ON):** Added a `thread_call`-backed microsecond TX coalescer (`owly_link_should_coalesce`) that packs single-packet userspace QUIC bursts into full 3-subframe A-MSDUs (`2.984–2.999` subframes/MPDU) while immediately bypassing small ACKs/control (`< 1024 B`), multicast, multi-peer, and aged frames — lifting HTTP/3 QUIC AirDrop from ~`24.5 MB/s` to **`65.40 MB/s` end-to-end (`76.2 MB/s` wire, `0 / 192,070` lost)**.
+- **Chip-aware A-MSDU limit & TXBD DMA wedge fix:** Capped automatic A-MSDU size against `rtwdev->chip->max_amsdu_limit` (`4,900 B` / 3 subframes on small-FIFO `192 KB` `RTL8852BE`; auto-scales up to `7,800 B` / 5 subframes on large-FIFO chips), added a 16-slot TXBD reserve for concurrent `en1` traffic, tighter `small_fifo` burst/doorbell pacing, and mandatory doorbell flush before every TXBD reclaim (including `-ENOSPC`).
+- **Fast ADDBA timeout recovery & runtime controls:** Split TX ADDBA cooldown into `500 ms` on timeout vs `5 s` on explicit peer decline, capped `win=128` ADDBA Ext IE probe to `try=1` before falling back to standard 33-byte `64-MPDU`, added `rtlairlinkctl awdl-he`, `awdl-amsdu`, `awdl-txop`, and `awdl-coalesce` controls, and exposed lock-free A-MSDU / coalescing / ring-stall telemetry in `ioreg`.
+
 ## 2026-11-25 (v0.4.0)
 
 - **Symmetric ~59.2 MB/s wire AirDrop pipeline:** Fixed the TX timestamp lock race (`owly_link_lock`) that triggered backward-clock peer wipes during bursts, expanded the native AWDL TX queue to 4096 frames, added proactive PCI TXBD/RPP reclamation, lock-free TX status accounting, 256-MPDU burst draining with batched doorbells, coalesced TX wakeups, and adaptive bidirectional 3-subframe A-MSDU (`4900 B` max MPDU) with initial-ACK verification and rate-aware fallback.

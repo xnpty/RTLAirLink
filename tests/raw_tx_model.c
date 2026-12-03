@@ -41,6 +41,7 @@ enum mac80211_rate_control_flags { TEST_RATE_FLAGS_DUMMY=0 };
 #define RTW89_CHANNEL_WIDTH_20 0
 #define RTW89_CHANNEL_WIDTH_80 2
 #define OWLY_SYNC_FRAME_MAX 2048
+#define OWLY_LINK_AMSDU_MAX 8192
 #define test_bit(nr, addr) (((*(addr)) & (1UL << (nr))) != 0)
 enum rtw89_core_tx_type { RTW89_CORE_TX_TYPE_MGMT, RTW89_CORE_TX_TYPE_DATA, RTW89_CORE_TX_TYPE_FWCMD };
 enum btc_pkt_type { PACKET_MAX };
@@ -52,7 +53,7 @@ struct ieee80211_tx_info {
  u32 flags; unsigned band,hw_queue;
  struct { struct { s8 idx; unsigned count; u32 flags; } rates[4]; struct ieee80211_vif *vif; } control;
 };
-struct sk_buff { u8 bytes[6144],*data; size_t len; unsigned priority,mapping; struct ieee80211_tx_info info; };
+struct sk_buff { u8 bytes[8448],*data; size_t len; unsigned priority,mapping; struct ieee80211_tx_info info; };
 #define IEEE80211_SKB_CB(skb) (&(skb)->info)
 struct rtw89_addr_cam_entry { bool valid; };
 struct rtw89_vif_link {
@@ -71,7 +72,7 @@ struct rtw89_vif { struct { void *next,*prev; } dlink_pool; };
 struct rtw89_chan { unsigned band_type, band_width; };
 struct rtw89_hw_rate_def { unsigned ht,vht[4]; };
 static const struct rtw89_hw_rate_def rtw89_hw_rate[2] = {{128,{256,266,276,286}},{128,{256,268,280,292}}};
-struct test_chip { unsigned chip_gen, chip_id; };
+struct test_chip { unsigned chip_gen, chip_id; u16 max_tx_agg_num; };
 struct rtw89_dev { const struct test_chip *chip; struct rtw89_chan channel; };
 struct ieee80211_channel { unsigned band,hw_value; };
 struct ieee80211_supported_band { unsigned n_bitrates; struct { unsigned bitrate; } bitrates[12]; };
@@ -104,7 +105,7 @@ static struct { bool scanning; } glue;
 static unsigned checks,failures,hooks,submissions,kicks,frees;
 static unsigned last_priority,last_mapping,last_hw_queue;
 static struct rtw89_tx_desc_info last_desc;
-static u8 sent[6144]; static size_t sent_len;
+static u8 sent[8448]; static size_t sent_len;
 static bool alloc_fail; static int submit_result;
 #define CHECK(c) do { ++checks; if(!(c)) { ++failures; fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#c); } } while(0)
 static struct ieee80211_hw *glue_hw(void) { return &hw; }

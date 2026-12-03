@@ -34,8 +34,8 @@
 #include "owly_native_link.h"
 #endif
 #endif
-/* 10: RTLAirLink's native AWDL bridge on top of 9 (the front's log line). */
-#define RTW89_FRONT_API_VERSION 10
+/* 11: real hardware UMI TX status feedback on top of 10 (native AWDL bridge). */
+#define RTW89_FRONT_API_VERSION 11
 #define RTW89_FRONT_CLASS       "RTLAirLinkFront"
 /* callPlatformFunction(name, true, back ops, front ops out, 0, 0) */
 #define RTW89_FRONT_CONNECT     "RTW89FrontConnect"
@@ -148,6 +148,10 @@ struct rtw89_front_ops {
     /* Synchronous borrowed pointer to an already owned packet. Return true
      * ONLY after a real Apple native P2P consumer has consumed it. */
     bool (*owly_rx_handoff)(void *ctx, const struct owly_abi6_packet *pkt);
+#endif
+#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+    /* Hardware TX completion for a unicast AWDL Master Indication (SET 149). */
+    void (*owly_umi_status)(void *ctx, const uint8_t dst[6], bool acked);
 #endif
 };
 

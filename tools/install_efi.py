@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-# Updated 2026-11-25 for RTLAirLink 0.4.0.
-"""Install or update RTLAirLink 0.4.0 and its required kexts into an OpenCore EFI."""
+# Updated 2026-12-03 for RTLAirLink 0.5.0.
+"""Install or update RTLAirLink 0.5.0 and its required kexts into an OpenCore EFI."""
 import argparse
 from datetime import datetime
 from functools import partial
@@ -20,7 +20,7 @@ import zipfile
 
 from download_dependencies import LOCK, ROOT, dependency_entries, fetch, sha, unpack_bundle
 
-VERSION = '0.4.0'
+VERSION = '0.5.0'
 DRIVER = 'RTLAirLink.kext'
 FRONT = f'{DRIVER}/Contents/PlugIns/RTLAirLinkFront.kext'
 BRIDGE = 'RTLAirBridge.kext'
@@ -396,6 +396,8 @@ def find_oc(setting):
         part = partitions.pop(select(len(partitions), 'EFI partition'))
         device = part['DeviceIdentifier']
         result = subprocess.run(['/usr/sbin/diskutil', 'mount', device])
+        if result.returncode != 0 and os.geteuid() != 0:
+            result = subprocess.run(['/usr/bin/sudo', '/usr/sbin/diskutil', 'mount', device])
         if result.returncode == 0:
             mount_point = diskutil_info(device).get('MountPoint')
             if mount_point and (oc := oc_from_path(Path(mount_point))):

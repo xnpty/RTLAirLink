@@ -340,8 +340,11 @@ int owly_sync_frame(struct owly_sync *s,uint64_t now,uint8_t *f,size_t cap,size_
     const bool mif_due=now>=s->mif_due_us;
     const bool psf_due=now>=s->due_us;
     const bool psf_ready=psf_due && (!s->hold_for_peer || now-s->due_us>=OWLY_MI_PENDING_US);
-    const bool one_shot=s->pending_mi.length && s->pending_mi_ready &&
-                        (!psf_ready || s->pending_mi_us<s->due_us);
+    const bool unicast_one_shot=s->pending_mi.length && s->pending_mi_ready &&
+                                !(s->pending_mi_destination[0]&1u);
+    const bool one_shot=unicast_one_shot ||
+                        (s->pending_mi.length && s->pending_mi_ready &&
+                         (!psf_ready || s->pending_mi_us<s->due_us));
     /* A broadcast PSF may be held for a different peer than the one-shot
      * MI. Among eligible broadcasts, choose the oldest deadline, with PSF
      * first at startup when both deadlines are equal. */

@@ -128,6 +128,7 @@ private:
     static bool nativeRx(void *ctx,uint32_t kind,const uint8_t *raw,size_t len,
                          const uint8_t src[6],const uint8_t dst[6],
                          uint8_t channel,int8_t rssi,uint64_t received_us);
+    static void nativeUmiTxStatus(void *ctx,const uint8_t dst[6],bool acked);
 #endif
     /* OWLY_NATIVE_IDENTITY_BRIDGE_BEGIN: backend receives only identity events. */
     static bool backVifEvent(void *ctx, void *vif, uint32_t role, uint32_t event,

@@ -653,6 +653,25 @@ bool RTLAirLink::nativeRx(void *ctx,uint32_t kind,const uint8_t *raw,size_t len,
 {
     return ctx && static_cast<RTLAirLink *>(ctx)->awdlHandoff(kind,raw,len,src,dst,channel,rssi,received_us);
 }
+void RTLAirLink::nativeUmiTxStatus(void *ctx,const uint8_t dst[6],bool acked)
+{
+    auto *self=static_cast<RTLAirLink *>(ctx);
+    if(!self || !dst || (dst[0]&1u) || !self->_owlyRxGateLock)return;
+    void (*fn)(void *,const uint8_t[6],bool)=nullptr;
+    void *fctx=nullptr;
+    IOLockLock(self->_owlyRxGateLock);
+    if(!self->_halting && !self->_asleep && self->_native && self->_ns &&
+       self->_ns->front.owly_umi_status && owly_abi6_gate_enter(&self->_owlyRxGate)) {
+        fn=self->_ns->front.owly_umi_status;
+        fctx=self->_ns->front.ctx;
+    }
+    IOLockUnlock(self->_owlyRxGateLock);
+    if(!fn)return;
+    fn(fctx,dst,acked);
+    IOLockLock(self->_owlyRxGateLock);
+    (void)owly_abi6_gate_leave(&self->_owlyRxGate);
+    IOLockUnlock(self->_owlyRxGateLock);
+}
 uint32_t RTLAirLink::backNativeOutput(void *ctx,mbuf_t m)
 {
     auto *self=static_cast<RTLAirLink *>(ctx);
@@ -2470,6 +2489,9 @@ int RTLAirLink::nativeAwdlSyncRequest(bool isSet,int number,void *data)
         setProperty("OwlyNativeTXBAState",static_cast<unsigned long long>(st.tx_ba_state),32);
         setProperty("OwlyNativeTXBAAMSDU",st.tx_ba_amsdu);
         setProperty("OwlyNativeTXAMSDUFallback",st.tx_amsdu_fallback);
+        setProperty("OwlyNativeAWDLHE",st.tx_he_enabled);
+        setProperty("OwlyNativeTXPeerMode",static_cast<unsigned long long>(st.tx_peer_mode),32);
+        setProperty("OwlyNativeTXPeerMCS",static_cast<unsigned long long>(st.tx_peer_mcs),32);
         setProperty("OwlyNativeTXPeerRateMbps",static_cast<unsigned long long>(st.tx_peer_rate_mbps),32);
 #endif
         return kIOReturnSuccess;

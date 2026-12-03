@@ -404,6 +404,79 @@ static void tx_amsdu_batch(void)
     CHECK(amsdu[22]==0x50 && amsdu[23]==0x23 && out==elen-14u+42u);
     owly_link_tx_result_batch(&link_state,offset,gen,count,0);
     CHECK(link_state.count==0 && link_state.tx_handoffs==4 && link_state.awdl_sequence==4);
+    /* Verify 5-subframe HE A-MSDU packing up to 7800 bytes. */
+    for(unsigned k=0;k<6;k++) {
+        eth[14+40+k]=(uint8_t)(0x80+k);
+        CHECK(!owly_link_enqueue(&link_state,eth,elen,1000400+k));
+    }
+    qp.qos_sn=0x236; qp.max_amsdu=7800u; qp.max_subframes=5u;
+    CHECK(owly_link_next_tx_batch(&link_state,1000500,true,&qp,1,
+                                  amsdu,sizeof(amsdu),&out,&offset,&gen,
+                                  &count,&is_qos,&is_amsdu)==1);
+    CHECK(count==5 && is_qos && is_amsdu && offset==0 && out<=7800u);
+    owly_link_tx_result_batch(&link_state,offset,gen,count,0);
+    CHECK(link_state.count==1 && link_state.tx_handoffs==9 && link_state.awdl_sequence==9);
+    /* Drain leftover frame, then verify micro-coalescing rules for UDP/QUIC. */
+    CHECK(owly_link_next_tx_batch(&link_state,1000510,true,&qp,1,
+                                  amsdu,sizeof(amsdu),&out,&offset,&gen,
+                                  &count,&is_qos,&is_amsdu)==1);
+    owly_link_tx_result_batch(&link_state,offset,gen,count,0);
+    CHECK(link_state.count==0);
+    CHECK(!owly_link_should_coalesce(&link_state,1001000,3u,180u));
+    /* Build a full-MTU 1450-byte unicast IPv6/UDP frame (like QUIC on awdl0). */
+    uint8_t bulk_eth[1500]={0};
+    const size_t bulk_len=1450u;
+    const uint16_t ip_plen=(uint16_t)(bulk_len-14u-40u);
+    memcpy(bulk_eth,remote,6);memcpy(bulk_eth+6,local,6);
+    bulk_eth[12]=0x86;bulk_eth[13]=0xdd;
+    bulk_eth[14]=0x60;bulk_eth[18]=(uint8_t)(ip_plen>>8);bulk_eth[19]=(uint8_t)ip_plen;
+    bulk_eth[20]=17;bulk_eth[21]=255;
+    bulk_eth[22]=0xfe;bulk_eth[23]=0x80;bulk_eth[37]=1;
+    bulk_eth[38]=0xfe;bulk_eth[39]=0x80;bulk_eth[53]=2;
+    bulk_eth[58]=(uint8_t)(ip_plen>>8);bulk_eth[59]=(uint8_t)ip_plen;
+    /* 1 and 2 fresh full-size unicast frames coalesce; disabled/aged/3rd flush immediately. */
+    CHECK(!owly_link_enqueue(&link_state,bulk_eth,bulk_len,1001000));
+    CHECK(owly_link_should_coalesce(&link_state,1001050,3u,180u));
+    CHECK(!owly_link_should_coalesce(&link_state,1001050,3u,0u));
+    CHECK(!owly_link_should_coalesce(&link_state,1001050,1u,180u));
+    CHECK(!owly_link_should_coalesce(&link_state,1001180,3u,180u));
+    CHECK(!owly_link_enqueue(&link_state,bulk_eth,bulk_len,1001060));
+    CHECK(owly_link_should_coalesce(&link_state,1001100,3u,180u));
+    CHECK(!owly_link_should_coalesce(&link_state,1001180,3u,180u));
+    CHECK(!owly_link_enqueue(&link_state,bulk_eth,bulk_len,1001110));
+    CHECK(!owly_link_should_coalesce(&link_state,1001110,3u,180u));
+    /* Flush those 3 full-MTU frames as one 3-subframe A-MSDU (<= 4900 B). */
+    qp.qos_sn=0x237; qp.max_amsdu=4900u; qp.max_subframes=3u;
+    CHECK(owly_link_next_tx_batch(&link_state,1001115,true,&qp,1,
+                                  amsdu,sizeof(amsdu),&out,&offset,&gen,
+                                  &count,&is_qos,&is_amsdu)==1);
+    CHECK(count==3 && is_qos && is_amsdu && out<=4900u);
+    owly_link_tx_result_batch(&link_state,offset,gen,count,0);
+    CHECK(link_state.count==0);
+    /* A small ACK/control packet (<1024B) must never be delayed by coalescing. */
+    CHECK(!owly_link_enqueue(&link_state,bulk_eth,bulk_len,1002000));
+    CHECK(owly_link_should_coalesce(&link_state,1002010,3u,180u));
+    size_t small_len=ethernet(false);
+    CHECK(!owly_link_enqueue(&link_state,eth,small_len,1002020));
+    CHECK(!owly_link_should_coalesce(&link_state,1002020,3u,180u));
+    /* Multicast/mDNS must never be delayed by coalescing. */
+    start();
+    size_t mc_len=ethernet(true);
+    CHECK(!owly_link_enqueue(&link_state,eth,mc_len,1002030));
+    CHECK(!owly_link_should_coalesce(&link_state,1002035,3u,180u));
+    /* Two different peers must never coalesce together. */
+    start();
+    CHECK(owly_link_observe(&link_state,raw,act,149,-42,1002040));
+    uint8_t raw2[2048];
+    memcpy(raw2,raw,act);
+    raw2[15]^=0x01; /* second peer source MAC in AWDL action */
+    CHECK(owly_link_observe(&link_state,raw2,act,149,-42,1002041));
+    CHECK(!owly_link_enqueue(&link_state,bulk_eth,bulk_len,1002050));
+    uint8_t bulk_eth2[1500];
+    memcpy(bulk_eth2,bulk_eth,bulk_len);
+    bulk_eth2[5]^=0x01;
+    CHECK(!owly_link_enqueue(&link_state,bulk_eth2,bulk_len,1002060));
+    CHECK(!owly_link_should_coalesce(&link_state,1002060,3u,180u));
 }
 
 int main(int argc,char **argv)

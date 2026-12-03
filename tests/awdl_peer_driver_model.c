@@ -34,10 +34,21 @@ typedef uint8_t u8;typedef uint16_t u16;typedef uint32_t u32;
 #define IEEE80211_VHT_CAP_TXSTBC 0x00000080
 #define IEEE80211_VHT_CAP_RXSTBC_MASK 0x00000700
 #define IEEE80211_VHT_CAP_MAX_A_MPDU_LENGTH_EXPONENT_MASK 0x03800000
+#define IEEE80211_HE_MCS_SUPPORT_0_11 2
+#define IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G 0x04
+#define IEEE80211_HE_PHY_CAP1_LDPC_CODING_IN_PAYLOAD 0x20
+#define IEEE80211_HE_PHY_CAP1_HE_LTF_AND_GI_FOR_HE_PPDUS_0_8US 0x40
+#define IEEE80211_HE_PHY_CAP2_STBC_RX_UNDER_80MHZ 0x80
+#define IEEE80211_HE_PHY_CAP9_NOMINAL_PKT_PADDING_16US 0x2
+#define IEEE80211_HE_PHY_CAP9_NOMINAL_PKT_PADDING_POS 6
+#define RATE_INFO_FLAGS_MCS BIT(0)
+#define RATE_INFO_FLAGS_VHT_MCS BIT(1)
+#define RATE_INFO_FLAGS_HE_MCS BIT(4)
 #define IEEE80211_QOS_CTL_ACK_POLICY_MASK 0x60
 #define IEEE80211_QOS_CTL_ACK_POLICY_NOACK 0x20
 #define MAX_RSSI 110
 #define RSSI_FACTOR 1
+#define READ_ONCE(field) (field)
 #define WRITE_ONCE(field,value) ((field)=(value))
 #define cpu_to_le16(x) ((uint16_t)(x))
 #define le16_to_cpu(x) ((uint16_t)(x))
@@ -82,7 +93,8 @@ struct rtw89_sta_link {
     struct {unsigned addr_cam_idx;} addr_cam;
     bool ra_configured;
     uint8_t owly_awdl_action_rssi;
-    struct {u32 bit_rate; bool might_fallback_legacy;} ra_report;
+    uint32_t owly_awdl_ra_reports;
+    struct {u32 bit_rate; bool might_fallback_legacy; struct {u8 flags, mcs; u16 legacy;} txrate;} ra_report;
 };
 struct rtw89_sta {bool owly_awdl;struct rtw89_sta_link *links[1];struct rtw89_sta_link link;struct rtw89_ba_cam_entry entries[16];};
 struct ieee80211_sta {
@@ -92,6 +104,7 @@ struct ieee80211_sta {
         uint32_t supp_rates[3];
         struct {bool ht_supported;uint16_t cap;uint8_t ampdu_factor,ampdu_density;struct {uint8_t rx_mask[10];} mcs;} ht_cap;
         struct {bool vht_supported;uint32_t cap;struct {uint16_t rx_mcs_map,tx_mcs_map;} vht_mcs;} vht_cap;
+        struct {bool has_he;struct {uint8_t mac_cap_info[6],phy_cap_info[11];} he_cap_elem;struct {uint16_t rx_mcs_80,tx_mcs_80;} he_mcs_nss_supp;} he_cap;
     } deflink;
     unsigned max_rx_aggregation_subframes;
     struct rtw89_sta private;
@@ -107,23 +120,25 @@ struct ieee80211_supported_band {
 };
 struct wiphy {bool held;struct ieee80211_supported_band *bands[3];};
 struct ieee80211_hw {struct wiphy *wiphy;void *priv;unsigned queues;};
-struct rtw89_dev {struct {unsigned chip_id,bacam_dynamic_num;} *chip;struct {uint8_t tx_nss,rx_nss;} hal;};
+struct rtw89_dev {struct {unsigned chip_id,bacam_dynamic_num;uint16_t max_amsdu_limit;} *chip;struct {uint8_t tx_nss,rx_nss;} hal;};
 struct ieee80211_ampdu_params {enum ieee80211_ampdu_mlme_action action;struct ieee80211_sta *sta;u16 tid,ssn,buf_size;bool amsdu;};
 struct sk_buff {uint8_t data[128];size_t len;struct list_head list;};
 static struct ieee80211_channel channel;
-static struct ieee80211_supported_band band={4,{{10},{20},{60},{120}},{true,0x01e3,3,4,{{0xff,0xff}}},{true,0x038001b0,{0xfffa,0xfffa}}};
+static struct ieee80211_supported_band band={4,{{10},{20},{60},{120}},{true,0x01e3,3,4,{{0xff,0xff}}},{true,0x038001b2,{0xfffa,0xfffa}}};
 static struct wiphy phy={true,{&band,&band,NULL}};
-static __typeof__(*((struct rtw89_dev *)0)->chip) chip={RTL8852B,4};
+static __typeof__(*((struct rtw89_dev *)0)->chip) chip={RTL8852B,4,5000u};
 static struct rtw89_dev device={&chip,{2,2}};static struct ieee80211_hw hardware={&phy,&device,4};
 static struct ieee80211_vif aux={{2,1,2,3,4,5},{{{&channel,NL80211_CHAN_WIDTH_20}}}},*owly_core04c_vif=&aux;
 static struct {bool scanning,up;struct workqueue_struct *awdl_rx_wq;} glue;
 static struct owly_native_link owly_link_state;static spinlock_t owly_link_lock;
-static unsigned allocated,freed,delivered,wakes,flushes,sta_changes,fw_starts,fw_stops,stats,txs,packet_alloc,packet_free;
+static unsigned allocated,freed,delivered,wakes,flushes,sta_changes,fw_starts,fw_stops,stats,txs,packet_alloc,packet_free,cmac_updates;
+static unsigned edca_on_calls,edca_off_calls;
+static bool edca_burst_on;
 static unsigned delivered_sn[256];
 static uint8_t signal_at_assoc;
 static int fail_state=-1,fw_result,undo_result,submit_result;
 static bool rx_context,no_entry,window_open=true,idle_query_open=true,leave_window_during_h2c;
-static uint64_t current=1000000;static uint8_t last_response[33];
+static uint64_t current=1000000;static uint8_t last_response[36];static size_t last_submit_len;
 static struct ieee80211_hw *glue_hw(void){return &hardware;}
 static uint64_t glue_now_us(void){return current;}
 #define lockdep_assert_wiphy(w) assert((w)->held && !rx_context)
@@ -134,6 +149,12 @@ static struct ieee80211_sta *rtw89_m80211_sta_alloc(struct ieee80211_vif *v,cons
 static void rtw89_m80211_sta_free(struct ieee80211_sta *s){free(s);++freed;}
 static void rtw89_m80211_sta_set_uploaded(struct ieee80211_sta *s,bool v){s->uploaded=v;}
 static void rtw89_m80211_sta_purge_txqs(struct ieee80211_sta *s){assert(s);}
+static int rtw89_chip_h2c_assoc_cmac_tbl(struct rtw89_dev *dev,struct rtw89_vif_link *v,struct rtw89_sta_link *link)
+{
+    assert(dev==&device && v==link->rtwvif_link);
+    ++cmac_updates;
+    return 0;
+}
 static void rtw89_phy_ra_assoc(struct rtw89_dev *dev,struct rtw89_sta_link *link)
 {
     assert(dev==&device);
@@ -175,7 +196,9 @@ bool owly_link_unicast_action_tx_ready(struct owly_native_link *s,const uint8_t 
 bool owly_link_unicast_reply_tx_ready(struct owly_native_link *s,const uint8_t mac[6],uint64_t now)
 {assert(s==&owly_link_state && mac && now==current);return window_open;}
 static int owly_sync_submit(struct ieee80211_channel *ch,const uint8_t *p,size_t n,bool data)
-{assert(ch==&channel && n==33 && !data && !rx_context);memcpy(last_response,p,33);++txs;return submit_result;}
+{assert(ch==&channel && (n==33 || n==36) && !data && !rx_context);memcpy(last_response,p,n);last_submit_len=n;++txs;return submit_result;}
+static void owly_peer_edca_apply(bool burst,struct ieee80211_channel *ch)
+{(void)ch;assert(phy.held && !rx_context);edca_burst_on=burst;if(burst)++edca_on_calls;else ++edca_off_calls;}
 #include "owly_awdl_peer.inc"
 static void drain(void){assert(!rx_context);bool held=phy.held;phy.held=false;
  if(owly_peer_delivery_work.pending){owly_peer_delivery_work.pending=false;owly_peer_delivery_run(&owly_peer_delivery_work);}phy.held=held;}
@@ -257,7 +280,9 @@ static void dynamic_fallback(void){
 }
 static void tx_amsdu_and_idle_ba(void)
 {
+    assert(owly_peer_he); /* HE-SU is enabled by default at boot */
     reset();
+    owly_peer_he = false; /* test VHT baseline first, then toggle HE-SU on */
     struct owly_link_peer *observed = &owly_link_state.peers[0];
     observed->ht_rx_mcs = 0xffffu;
     observed->ht_cap_info = 0x09efu;
@@ -294,14 +319,147 @@ static void tx_amsdu_and_idle_ba(void)
     assert(owly_peer_fill_tx_qos(q) == 1 && q[0].max_amsdu == 0u && q[0].max_subframes == 1u);
     p->sta->private.link.ra_report.might_fallback_legacy = false;
 
-    uint8_t ba_st = 0; bool ba_amsdu = false, fb = false; uint16_t mbps = 0;
-    owly_peer_tx_diag(&ba_st, &ba_amsdu, &fb, &mbps);
-    assert(ba_st == OWLY_TX_BA_OPERATIONAL && ba_amsdu && !fb && mbps == 866u);
+    uint8_t ba_st = 0, pmode = 0, pmcs = 0; bool ba_amsdu = false, fb = false, he_en = false; uint16_t mbps = 0;
+    p->sta->private.link.ra_report.txrate.flags = RATE_INFO_FLAGS_VHT_MCS;
+    p->sta->private.link.ra_report.txrate.mcs = 9u;
+    owly_peer_tx_diag(&ba_st, &ba_amsdu, &fb, &he_en, &pmode, &pmcs, &mbps);
+    assert(ba_st == OWLY_TX_BA_OPERATIONAL && ba_amsdu && !fb && !he_en && pmode == 2u && pmcs == 9u && mbps == 866u);
+
+    /* Experimental 802.11ax HE-SU toggle updates he_cap, CMAC table, EDCA, BA128 and 5-subframe A-MSDU. */
+    channel.band = NL80211_BAND_5GHZ;
+    aux.bss_conf.chanreq.oper.width = NL80211_CHAN_WIDTH_80;
+    owly_peer_he = true;
+    owly_peer_check_us = 0;
+    p->sta->private.link.owly_awdl_ra_reports = 123u;
+    const unsigned cmac_before = cmac_updates;
+    const unsigned edca_on_before = edca_on_calls;
+    owly_peer_tick(&channel);
+    assert(p->applied_he && p->sta->deflink.he_cap.has_he);
+    assert(p->sta->deflink.he_cap.he_mcs_nss_supp.rx_mcs_80 == 0xfffa);
+    assert((p->sta->deflink.he_cap.he_cap_elem.phy_cap_info[1] & IEEE80211_HE_PHY_CAP1_LDPC_CODING_IN_PAYLOAD) != 0);
+    assert(cmac_updates == cmac_before + 1u && p->sta->private.link.owly_awdl_ra_reports == 0u);
+    assert(edca_burst_on && edca_on_calls == edca_on_before + 1u);
+    assert(p->tx_ba_state == OWLY_TX_BA_NONE); /* renegotiates cleanly on HE toggle */
+
+    /* Trigger HE TX ADDBA: sends 36-byte 128-MPDU request with ADDBA Ext IE. */
+    owly_peer_note_unicast_tx(remote);
+    owly_peer_tick(&channel);
+    assert(p->tx_ba_state == OWLY_TX_BA_WAIT && last_submit_len == 36u);
+    assert((owly_ba_le16(last_response + 27) >> 6) == 128u);
+    assert(last_response[33] == 159u && last_response[34] == 1u && last_response[35] == 1u);
+
+    /* If peer declines HE-128, driver falls back to standard 33-byte 64-MPDU request instead of giving up. */
+    struct sk_buff *resp = calloc(1, sizeof(*resp)); assert(resp); ++packet_alloc;
+    resp->len = 37; resp->data[0] = 0xd0;
+    memcpy(resp->data + 4, aux.addr, 6); memcpy(resp->data + 10, remote, 6);
+    memcpy(resp->data + 16, (uint8_t[]){0, 0x25, 0, 0xff, 0x94, 0x73}, 6);
+    resp->data[24] = 3; resp->data[25] = 1; resp->data[26] = p->tx_ba_token;
+    owly_ba_put16(resp->data + 27, 37u); /* declined */
+    owly_ba_put16(resp->data + 29, (uint16_t)(3u | (64u << 6)));
+    receive(resp);
+    owly_peer_tick(&channel);
+    assert(p->tx_ba_state == OWLY_TX_BA_NONE && p->tx_ba_attempts == 1u);
+    owly_peer_tick(&channel);
+    assert(p->tx_ba_state == OWLY_TX_BA_WAIT && last_submit_len == 33u);
+    assert((owly_ba_le16(last_response + 27) >> 6) == 64u);
+
+    /* Explicit 64-MPDU decline enforces the full 5s cooldown. */
+    resp = calloc(1, sizeof(*resp)); assert(resp); ++packet_alloc;
+    resp->len = 37; resp->data[0] = 0xd0;
+    memcpy(resp->data + 4, aux.addr, 6); memcpy(resp->data + 10, remote, 6);
+    memcpy(resp->data + 16, (uint8_t[]){0, 0x25, 0, 0xff, 0x94, 0x73}, 6);
+    resp->data[24] = 3; resp->data[25] = 1; resp->data[26] = p->tx_ba_token;
+    owly_ba_put16(resp->data + 27, 37u);
+    owly_ba_put16(resp->data + 29, (uint16_t)(3u | (64u << 6)));
+    receive(resp);
+    owly_peer_tick(&channel);
+    assert(p->tx_ba_state == OWLY_TX_BA_DECLINED && p->tx_ba_explicit_decline);
+    current += 1000000ull; observed->last_rx_us = current;
+    owly_peer_note_unicast_tx(remote);
+    assert(p->tx_ba_state == OWLY_TX_BA_DECLINED); /* still blocked at +1s */
+    current += 4100000ull; observed->last_rx_us = current;
+    owly_peer_note_unicast_tx(remote);
+    assert(p->tx_ba_state == OWLY_TX_BA_NONE && !p->tx_ba_explicit_decline); /* recovered after 5s */
+
+    /* 6 ADDBA timeouts use fast 500ms retry cooldown (not 5s). */
+    for (unsigned k = 0; k < OWLY_TX_BA_MAX_TRIES; ++k) {
+        owly_peer_note_unicast_tx(remote);
+        owly_peer_tick(&channel);
+        assert(p->tx_ba_state == OWLY_TX_BA_WAIT);
+        current += OWLY_TX_BA_TIMEOUT_US; observed->last_rx_us = current;
+        owly_peer_tick(&channel);
+    }
+    assert(p->tx_ba_state == OWLY_TX_BA_DECLINED && !p->tx_ba_explicit_decline);
+    current += 200000ull; observed->last_rx_us = current;
+    owly_peer_note_unicast_tx(remote);
+    assert(p->tx_ba_state == OWLY_TX_BA_DECLINED); /* still waiting at +400ms total */
+    current += 150000ull; observed->last_rx_us = current;
+    owly_peer_note_unicast_tx(remote);
+    assert(p->tx_ba_state == OWLY_TX_BA_NONE && p->tx_ba_attempts == 0u); /* fast recovery at +550ms! */
+
+    /* Now accept a 128-MPDU HE ADDBA response and verify dynamic 3/4/5-subframe A-MSDU ramp + overrides. */
+    p->tx_ba_state = OWLY_TX_BA_NONE; p->tx_ba_attempts = 0; p->tx_ba_needed = true;
+    owly_peer_tick(&channel);
+    assert(p->tx_ba_state == OWLY_TX_BA_WAIT && last_submit_len == 36u);
+    resp = calloc(1, sizeof(*resp)); assert(resp); ++packet_alloc;
+    resp->len = 37; resp->data[0] = 0xd0;
+    memcpy(resp->data + 4, aux.addr, 6); memcpy(resp->data + 10, remote, 6);
+    memcpy(resp->data + 16, (uint8_t[]){0, 0x25, 0, 0xff, 0x94, 0x73}, 6);
+    resp->data[24] = 3; resp->data[25] = 1; resp->data[26] = p->tx_ba_token;
+    owly_ba_put16(resp->data + 27, 0u);
+    owly_ba_put16(resp->data + 29, (uint16_t)(3u | (128u << 6)));
+    receive(resp);
+    owly_peer_tick(&channel);
+    assert(p->tx_ba_state == OWLY_TX_BA_OPERATIONAL && p->tx_ba_buf_size == 128u && p->tx_ba_amsdu_max == 7800u);
+
+    p->sta->private.link.ra_report.bit_rate = 0u;
+    assert(owly_peer_fill_tx_qos(q) == 1 && q[0].max_amsdu == 4900u && q[0].max_subframes == 3u);
+    /* On RTL8852B (max_amsdu_limit=5000), HE Auto stays safely capped at 4900/3. */
+    chip.max_amsdu_limit = 5000u;
+    p->sta->private.link.ra_report.bit_rate = 7500u;
+    assert(owly_peer_fill_tx_qos(q) == 1 && q[0].max_amsdu == 4900u && q[0].max_subframes == 3u);
+    p->sta->private.link.ra_report.bit_rate = 12010u;
+    p->sta->private.link.ra_report.txrate.flags = RATE_INFO_FLAGS_HE_MCS;
+    p->sta->private.link.ra_report.txrate.mcs = 11u;
+    assert(owly_peer_fill_tx_qos(q) == 1 && q[0].max_amsdu == 4900u && q[0].max_subframes == 3u);
+    /* On large-FIFO chips (e.g. RTL8852C max_amsdu_limit=8000), HE Auto scales up to 7800/5. */
+    chip.max_amsdu_limit = 8000u;
+    p->sta->private.link.ra_report.bit_rate = 7500u;
+    assert(owly_peer_fill_tx_qos(q) == 1 && q[0].max_amsdu == 6350u && q[0].max_subframes == 4u);
+    p->sta->private.link.ra_report.bit_rate = 12010u;
+    assert(owly_peer_fill_tx_qos(q) == 1 && q[0].max_amsdu == 7800u && q[0].max_subframes == 5u);
+    chip.max_amsdu_limit = 5000u;
+    /* Explicit overrides still work for manual tuning. */
+    owly_peer_amsdu_cap = 5u;
+    assert(owly_peer_fill_tx_qos(q) == 1 && q[0].max_amsdu == 7800u && q[0].max_subframes == 5u);
+    owly_peer_amsdu_cap = 4u;
+    assert(owly_peer_fill_tx_qos(q) == 1 && q[0].max_amsdu == 6350u && q[0].max_subframes == 4u);
+    owly_peer_amsdu_cap = 3u;
+    assert(owly_peer_fill_tx_qos(q) == 1 && q[0].max_amsdu == 4900u && q[0].max_subframes == 3u);
+    owly_peer_amsdu_cap = 0u;
+    owly_peer_tx_diag(&ba_st, &ba_amsdu, &fb, &he_en, &pmode, &pmcs, &mbps);
+    assert(he_en && pmode == 3u && pmcs == 11u && mbps == 1201u);
+
+    const unsigned edca_off_before = edca_off_calls;
+    owly_peer_he = false;
+    owly_peer_check_us = 0;
+    owly_peer_tick(&channel);
+    assert(!p->applied_he && !p->sta->deflink.he_cap.has_he && cmac_updates == cmac_before + 2u);
+    assert(!edca_burst_on && edca_off_calls == edca_off_before + 1u);
+    channel.band = NL80211_BAND_2GHZ;
+    aux.bss_conf.chanreq.oper.width = NL80211_CHAN_WIDTH_20;
+
+    /* Re-establish operational VHT TX BA to verify 6-fail fallback and >10s idle expiry. */
+    p->tx_ba_state = OWLY_TX_BA_OPERATIONAL;
+    p->tx_ba_buf_size = 64;
+    p->tx_ba_amsdu = true;
+    p->tx_ba_amsdu_max = 4900u;
+    p->tx_last_unicast_us = current;
 
     /* 6 unACKed initial A-MSDUs trigger permanent fallback until next ADDBA. */
     for (unsigned k = 0; k < 6u; ++k) owly_peer_tx_amsdu_note(false);
     assert(owly_peer_fill_tx_qos(q) == 1 && q[0].max_amsdu == 0u && q[0].max_subframes == 1u);
-    owly_peer_tx_diag(&ba_st, &ba_amsdu, &fb, &mbps);
+    owly_peer_tx_diag(&ba_st, &ba_amsdu, &fb, &he_en, &pmode, &pmcs, &mbps);
     assert(fb);
 
     /* >10s idle expires operational TX BA inside owly_peer_tick(). */
@@ -309,6 +467,160 @@ static void tx_amsdu_and_idle_ba(void)
     observed->last_rx_us = current;
     owly_peer_tick(&channel);
     assert(p->tx_ba_state == OWLY_TX_BA_NONE && !p->tx_ba_amsdu && owly_peer_fill_tx_qos(q) == 0);
+    owly_peer_he = true;
+    owly_peer_close_all();
+    assert(allocated == freed && packet_alloc == packet_free);
+}
+static void setup_vht80_peer(struct owly_link_peer *slot, const uint8_t mac[6], int8_t rssi)
+{
+    slot->used = true;
+    memcpy(slot->mac, mac, 6);
+    slot->last_rx_us = current;
+    slot->rssi = rssi;
+    slot->ht_rx_mcs = 0xffffu;
+    slot->ht_cap_info = 0x09efu;
+    slot->max_channel_width = 80u;
+    slot->has_vht_cap = true;
+    slot->vht_cap_info = 0x038001b1u;
+    slot->vht_rx_mcs_map = 0xfffa;
+}
+static void he_to_vht_auto_fallback(void)
+{
+    static const uint8_t peer_ac[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+    channel.band = NL80211_BAND_5GHZ;
+    aux.bss_conf.chanreq.oper.width = NL80211_CHAN_WIDTH_80;
+    owly_peer_he = true;
+    owly_peer_use_action_rssi = true;
+
+    /* 1. Wi-Fi 5 (ac-only) peer: RA drops from HE to legacy OFDM -> auto-fallback to VHT80. */
+    reset();
+    setup_vht80_peer(&owly_link_state.peers[0], remote, -45);
+    open_peer();
+    struct owly_awdl_radio_peer *p = owly_peer_find(remote);
+    assert(p && p->applied_he && p->applied_vht && !p->he_fallback && !p->he_verified);
+    assert(__atomic_load_n(&owly_peer_he_probing, __ATOMIC_ACQUIRE) == 1u);
+    assert(edca_burst_on);
+    /* Initial firmware RA guess (reports=1) neither verifies nor demotes. */
+    p->sta->private.link.owly_awdl_ra_reports = 1u;
+    p->sta->private.link.ra_report.txrate.flags = RATE_INFO_FLAGS_HE_MCS;
+    p->sta->private.link.ra_report.txrate.mcs = 9u;
+    p->sta->private.link.ra_report.txrate.legacy = 0u;
+    owly_peer_tick(&channel);
+    assert(p->applied_he && !p->he_fallback && !p->he_verified);
+    /* Post-TX firmware RA collapses to legacy OFDM at -45 dBm -> immediate VHT fallback. */
+    const unsigned cmac_before = cmac_updates;
+    p->sta->private.link.owly_awdl_ra_reports = 2u;
+    p->sta->private.link.ra_report.txrate.flags = 0u;
+    p->sta->private.link.ra_report.txrate.mcs = 0u;
+    p->sta->private.link.ra_report.txrate.legacy = 120u;
+    owly_peer_tick(&channel);
+    assert(!p->applied_he && !p->sta->deflink.he_cap.has_he && p->applied_vht && p->he_fallback);
+    assert(cmac_updates == cmac_before + 1u && p->sta->private.link.owly_awdl_ra_reports == 0u);
+    assert(__atomic_load_n(&owly_peer_he_probing, __ATOMIC_ACQUIRE) == 0u);
+    assert(!edca_burst_on);
+    /* Explicit HE reset (e.g. rtlairlinkctl awdl-he on) re-probes HE cleanly. */
+    owly_peer_reset_he_fallback();
+    owly_peer_check_us = 0;
+    owly_peer_tick(&channel);
+    assert(p->applied_he && !p->he_fallback && __atomic_load_n(&owly_peer_he_probing, __ATOMIC_ACQUIRE) == 1u);
+    owly_peer_close_all();
+
+    /* 2. Wi-Fi 5 peer: monotonic step-down HE MCS 9 -> 5 -> 1 at strong RSSI -> VHT80 fallback. */
+    reset();
+    setup_vht80_peer(&owly_link_state.peers[0], remote, -45);
+    open_peer();
+    p = owly_peer_find(remote);
+    p->sta->private.link.owly_awdl_ra_reports = 1u;
+    p->sta->private.link.ra_report.txrate.flags = RATE_INFO_FLAGS_HE_MCS;
+    p->sta->private.link.ra_report.txrate.mcs = 9u;
+    owly_peer_tick(&channel);
+    p->sta->private.link.owly_awdl_ra_reports = 2u;
+    p->sta->private.link.ra_report.txrate.mcs = 5u;
+    owly_peer_tick(&channel);
+    assert(p->applied_he && !p->he_verified && !p->he_fallback); /* stepped down -> not verified */
+    p->sta->private.link.owly_awdl_ra_reports = 3u;
+    p->sta->private.link.ra_report.txrate.mcs = 1u;
+    owly_peer_tick(&channel);
+    assert(!p->applied_he && p->applied_vht && p->he_fallback);
+    owly_peer_close_all();
+
+    /* 3. Wi-Fi 5 peer: consecutive un-ACKed HE frames over >=150ms -> VHT80 fallback,
+     * while a short 10ms off-channel burst does NOT false-trigger. */
+    reset();
+    setup_vht80_peer(&owly_link_state.peers[0], remote, -45);
+    open_peer();
+    p = owly_peer_find(remote);
+    for (unsigned k = 0; k < OWLY_HE_PROBE_MIN_FAILS; ++k) {
+        current += 1000ull; /* 8ms total span < 150ms */
+        owly_peer_tx_data_note(remote, false);
+    }
+    owly_link_state.peers[0].last_rx_us = current;
+    owly_peer_tick(&channel);
+    assert(p->applied_he && !p->he_fallback); /* short burst ignored */
+    owly_peer_tx_data_note(remote, true); /* ACK resets fail streak */
+    assert(p->he_tx_fails == 0u);
+    for (unsigned k = 0; k < OWLY_HE_PROBE_MIN_FAILS; ++k) {
+        current += 25000ull; /* 200ms span >= 150ms */
+        owly_peer_tx_data_note(remote, false);
+    }
+    owly_link_state.peers[0].last_rx_us = current;
+    owly_peer_tick(&channel);
+    assert(!p->applied_he && p->applied_vht && p->he_fallback);
+    owly_peer_close_all();
+
+    /* 4. Weak-signal peer (-85 dBm) must NOT falsely trigger HE->VHT fallback. */
+    reset();
+    setup_vht80_peer(&owly_link_state.peers[0], remote, -85);
+    open_peer();
+    p = owly_peer_find(remote);
+    p->sta->private.link.owly_awdl_ra_reports = 2u;
+    p->sta->private.link.ra_report.txrate.flags = 0u;
+    p->sta->private.link.ra_report.txrate.legacy = 120u;
+    for (unsigned k = 0; k < OWLY_HE_PROBE_HARD_FAILS; ++k)
+        owly_peer_tx_data_note(remote, false);
+    owly_peer_tick(&channel);
+    assert(p->applied_he && !p->he_fallback);
+    owly_peer_close_all();
+
+    /* 5. Real Wi-Fi 6 peer verifies HE + per-peer isolation against a simultaneous Wi-Fi 5 peer. */
+    reset();
+    setup_vht80_peer(&owly_link_state.peers[0], remote, -40);
+    setup_vht80_peer(&owly_link_state.peers[1], peer_ac, -42);
+    owly_peer_tick(&channel);
+    struct owly_awdl_radio_peer *p_ax = owly_peer_find(remote);
+    struct owly_awdl_radio_peer *p_ac = owly_peer_find(peer_ac);
+    assert(p_ax && p_ac && p_ax->applied_he && p_ac->applied_he);
+    assert(__atomic_load_n(&owly_peer_he_probing, __ATOMIC_ACQUIRE) == 2u);
+    /* Wi-Fi 6 peer: reports=1 MCS 9 -> reports=2 MCS 8 -> reports=3 MCS 9 verifies HE! */
+    p_ax->sta->private.link.owly_awdl_ra_reports = 1u;
+    p_ax->sta->private.link.ra_report.txrate.flags = RATE_INFO_FLAGS_HE_MCS;
+    p_ax->sta->private.link.ra_report.txrate.mcs = 9u;
+    owly_peer_tick(&channel);
+    p_ax->sta->private.link.owly_awdl_ra_reports = 2u;
+    p_ax->sta->private.link.ra_report.txrate.mcs = 8u;
+    owly_peer_tick(&channel);
+    assert(!p_ax->he_verified);
+    p_ax->sta->private.link.owly_awdl_ra_reports = 3u;
+    p_ax->sta->private.link.ra_report.txrate.mcs = 9u;
+    owly_peer_tick(&channel);
+    assert(p_ax->he_verified && p_ax->applied_he);
+    assert(__atomic_load_n(&owly_peer_he_probing, __ATOMIC_ACQUIRE) == 1u);
+    /* Verified Wi-Fi 6 peer ignores later transient legacy dips. */
+    p_ax->sta->private.link.owly_awdl_ra_reports = 4u;
+    p_ax->sta->private.link.ra_report.txrate.flags = 0u;
+    p_ax->sta->private.link.ra_report.txrate.legacy = 120u;
+    /* Meanwhile Wi-Fi 5 peer drops to legacy -> falls back to VHT80 independently. */
+    p_ac->sta->private.link.owly_awdl_ra_reports = 2u;
+    p_ac->sta->private.link.ra_report.txrate.flags = 0u;
+    p_ac->sta->private.link.ra_report.txrate.legacy = 120u;
+    owly_peer_tick(&channel);
+    assert(p_ax->applied_he && p_ax->he_verified && !p_ax->he_fallback);
+    assert(!p_ac->applied_he && p_ac->applied_vht && p_ac->he_fallback);
+    assert(__atomic_load_n(&owly_peer_he_probing, __ATOMIC_ACQUIRE) == 0u);
+    assert(edca_burst_on); /* EDCA stays ON for the active verified Wi-Fi 6 peer */
+
+    channel.band = NL80211_BAND_2GHZ;
+    aux.bss_conf.chanreq.oper.width = NL80211_CHAN_WIDTH_20;
     owly_peer_close_all();
     assert(allocated == freed && packet_alloc == packet_free);
 }
@@ -362,6 +674,6 @@ int main(int argc,char **argv){
  reset();open_peer();receive(request(56,0));owly_peer_tick(&channel);
  rx_context=true;for(unsigned sn=100;sn<100u+OWLY_PEER_READY_SIZE+13u;sn++)assert(owly_peer_data_rx(qos(sn,0)));rx_context=false;
  assert(owly_peer_ready_count==OWLY_PEER_READY_SIZE);owly_peer_close_all();drain();assert(packet_alloc==packet_free && allocated==freed);
- late_control_reply();dynamic_fallback();action_rssi();tx_amsdu_and_idle_ba();
+ late_control_reply();dynamic_fallback();action_rssi();tx_amsdu_and_idle_ba();he_to_vht_auto_fallback();
  puts("production peer glue: RSSI seeding and expiry, deferred RX, scan/window/H2C errors, duplicate retries, reorder/BAR and teardown passed (firmware mocked)");
 }

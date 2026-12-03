@@ -86,6 +86,7 @@ struct rtw89_glue_platform {
     bool (*native_rx)(void *ctx,uint32_t kind,const uint8_t *bytes,size_t len,
                       const uint8_t src[6],const uint8_t dst[6],
                       uint8_t channel,int8_t rssi,uint64_t received_us);
+    void (*native_umi_tx_status)(void *ctx,const uint8_t dst[6],bool acked);
 };
 
 struct rtw89_glue_device {
@@ -195,7 +196,8 @@ struct rtw89_glue_awdl_sync_status {
     /* Native AWDL TX burst / A-MSDU / BA diagnostics (read-only, zero hot-path cost). */
     uint64_t tx_mpdus_amsdu, tx_amsdu_subframes, tx_mpdus_qos, tx_mpdus_legacy, tx_ring_stalls;
     uint8_t tx_ba_state;
-    bool tx_ba_amsdu, tx_amsdu_fallback;
+    bool tx_ba_amsdu, tx_amsdu_fallback, tx_he_enabled;
+    uint8_t tx_peer_mode, tx_peer_mcs;
     uint16_t tx_peer_rate_mbps;
 };
 int rtw89_glue_awdl_config(bool set, unsigned number, void *data);
@@ -208,6 +210,20 @@ int rtw89_glue_awdl_mi(bool automatic, const uint8_t destination[6],
 int rtw89_glue_awdl_vif_disable(void);
 int rtw89_glue_awdl_action_rssi(bool enabled);
 int rtw89_glue_awdl_turbo(bool enabled);
+int rtw89_glue_awdl_he(bool enabled);
+int rtw89_glue_awdl_amsdu(uint8_t max_subframes);
+int rtw89_glue_awdl_txop(bool enabled);
+int rtw89_glue_awdl_coalesce(uint16_t usecs);
+struct rtw89_glue_awdl_tx_stats {
+    uint64_t mpdus_amsdu;
+    uint64_t amsdu_subframes;
+    uint64_t mpdus_qos;
+    uint64_t mpdus_legacy;
+    uint64_t ring_stalls;
+    uint64_t coalesce_waits;
+    uint16_t coalesce_us;
+};
+void rtw89_glue_awdl_tx_stats(struct rtw89_glue_awdl_tx_stats *out);
 int rtw89_glue_awdl_rx_sample_start(const uint8_t peer[6]);
 void rtw89_glue_awdl_rx_sample_stop(void);
 #endif

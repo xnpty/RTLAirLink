@@ -1026,6 +1026,9 @@ __rtw89_core_tx_check_he_qos_htc(struct rtw89_dev *rtwdev,
 	if (vif->type == NL80211_IFTYPE_AP)
 		return false;
 
+	if (rtwsta_link->rtwsta->owly_awdl)
+		return false;
+
 	return true;
 }
 
@@ -1373,10 +1376,12 @@ static void rtw89_core_tx_update_awdl_port(struct rtw89_dev *rtwdev,
 		    test_bit(0, peer->rtwsta->ampdu_map)) {
 			const struct ieee80211_link_sta *lsta = &tx_req->sta->deflink;
 			u16 agg_num = peer->rtwsta->ampdu_params[0].agg_num;
+			const u16 max_agg = rtwdev->chip->max_tx_agg_num ?
+					    rtwdev->chip->max_tx_agg_num : 64u;
 			if (!agg_num)
 				agg_num = (u16)(4u << lsta->ht_cap.ampdu_factor);
-			if (agg_num > 64u)
-				agg_num = 64u;
+			if (agg_num > max_agg)
+				agg_num = max_agg;
 			desc_info->agg_en = true;
 			desc_info->ampdu_num = (u8)(agg_num - 1u);
 			desc_info->ampdu_density = lsta->ht_cap.ampdu_density;

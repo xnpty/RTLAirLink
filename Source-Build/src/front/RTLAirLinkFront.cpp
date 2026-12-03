@@ -710,6 +710,9 @@ IOReturn RTLAirLinkFront::connectBack(const struct rtw89_back_ops *back,
 #if defined(OWLY_ABI6_FRONT_BRIDGE) && OWLY_ABI6_FRONT_BRIDGE
     front->owly_rx_handoff = opOwlyRxHandoff;
 #endif
+#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+    front->owly_umi_status = nullptr;
+#endif
 
     gLogFront = this;
     setProperty("RTW89 Back Connected", kOSBooleanTrue);

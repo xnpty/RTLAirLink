@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <string.h>
 #define OWLY_BA_WINDOW 64u
+#define OWLY_TX_BA_HE_WINDOW 128u
 #define OWLY_BA_HOLE_US 32000ull
 struct owly_ba_request {uint8_t action,token,tid;uint16_t status,capability,timeout,ssn,window;bool immediate,initiator;};
 static inline uint16_t owly_ba_le16(const uint8_t *p){return (uint16_t)(p[0]|(uint16_t)p[1]<<8);}
@@ -32,7 +33,7 @@ static inline bool owly_ba_parse(const uint8_t *p,size_t n,const uint8_t own[6],
   if(n<33)return false;
   r->token=p[26];r->status=owly_ba_le16(p+27);r->capability=owly_ba_le16(p+29);
   r->tid=(uint8_t)((r->capability>>2)&15u);r->immediate=(r->capability&2u)!=0;
-  r->window=r->capability>>6;if(r->window>OWLY_BA_WINDOW)r->window=OWLY_BA_WINDOW;
+  r->window=r->capability>>6;if(r->window>OWLY_TX_BA_HE_WINDOW)r->window=OWLY_TX_BA_HE_WINDOW;
   r->timeout=owly_ba_le16(p+31);return true;
  }
  if(r->action==2){
@@ -45,12 +46,19 @@ static inline size_t owly_ba_request_frame(const uint8_t peer[6],const uint8_t o
  uint8_t token,uint8_t tid,uint16_t window,uint16_t ssn,uint16_t sequence,uint8_t out[33])
 {
  static const uint8_t b[6]={0,0x25,0,0xff,0x94,0x73};
- if(!peer || !own || !out || tid>=16u || !window || window>OWLY_BA_WINDOW)return 0;
+ if(!peer || !own || !out || tid>=16u || !window || window>OWLY_TX_BA_HE_WINDOW)return 0;
  memset(out,0,33);out[0]=0xd0;memcpy(out+4,peer,6);memcpy(out+10,own,6);memcpy(out+16,b,6);
  owly_ba_put16(out+22,(uint16_t)((sequence&4095u)<<4));out[24]=3;out[25]=0;out[26]=token;
  /* Immediate BlockAck (bit 1) + A-MSDU supported (bit 0), TID, buffer size. */
  owly_ba_put16(out+27,(uint16_t)(3u|((uint16_t)tid<<2)|(window<<6)));
  owly_ba_put16(out+29,0);owly_ba_put16(out+31,(uint16_t)((ssn&4095u)<<4));return 33;
+}
+/* Append IEEE 802.11ax ADDBA Extension IE (EID 159, len 1, NO_FRAG=1). */
+static inline size_t owly_ba_append_he_ext(uint8_t out[36],size_t base_len)
+{
+ if(!out || base_len!=33u)return base_len;
+ out[33]=159u;out[34]=1u;out[35]=1u;
+ return 36u;
 }
 static inline size_t owly_ba_response(const uint8_t request[33],const uint8_t own[6],
  const struct owly_ba_request *r,uint16_t status,uint16_t sequence,uint8_t out[33])

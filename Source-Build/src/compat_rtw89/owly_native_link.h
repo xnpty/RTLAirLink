@@ -16,8 +16,8 @@
 #endif
 #define OWLY_LINK_QUEUE_WORDS ((OWLY_LINK_QUEUE + 63u) / 64u)
 #define OWLY_LINK_FRAME_MAX 2048u
-#define OWLY_LINK_AMSDU_MAX 5120u
-#define OWLY_LINK_AMSDU_SUBFRAMES 3u
+#define OWLY_LINK_AMSDU_MAX 8192u
+#define OWLY_LINK_AMSDU_SUBFRAMES 5u
 #define OWLY_LINK_PEER_TTL_US 2000000ull
 #define OWLY_LINK_AW_US 16384ull
 struct owly_link_peer {
@@ -168,6 +168,12 @@ int owly_link_next_tx_batch(struct owly_native_link *s,uint64_t now,bool first_m
                             bool *is_amsdu_out);
 void owly_link_tx_result_batch(struct owly_native_link *s,unsigned offset,
                                uint64_t generation,unsigned count,int result);
+/* Returns true when the queue only holds 1..(target-1) fresh (< hold_us)
+ * full-size unicast frames for the same peer, so a brief micro-coalescing
+ * wait can pack a full A-MSDU (e.g. userspace UDP/QUIC) without delaying
+ * small ACK/control frames, multicast/mDNS, or already-aged frames. */
+bool owly_link_should_coalesce(const struct owly_native_link *s,uint64_t now,
+                               unsigned target,uint64_t hold_us);
 void owly_link_prefer(struct owly_native_link *s,const uint8_t master[6]);
 /* Idle radio policy: follow the most common channel of a real fresh root;
  * otherwise return the discovery channel. The caller validates RF limits. */

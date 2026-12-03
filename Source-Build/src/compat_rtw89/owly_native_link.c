@@ -962,6 +962,29 @@ void owly_link_tx_result(struct owly_native_link *s,unsigned offset,uint64_t gen
 {
     owly_link_tx_result_batch(s,offset,generation,1u,rc);
 }
+bool owly_link_should_coalesce(const struct owly_native_link *s,uint64_t now,
+                               unsigned target,uint64_t hold_us)
+{
+    if(!s || !s->active || !s->sync_enabled || s->tx_paused ||
+       !s->count || target<2u || !hold_us || s->count>=target)
+        return false;
+    const struct owly_link_frame *f0=
+        &s->queue[s->queue_order[s->head%OWLY_LINK_QUEUE]];
+    for(unsigned k=0;k<s->count;++k) {
+        const struct owly_link_frame *fk=
+            &s->queue[s->queue_order[(s->head+k)%OWLY_LINK_QUEUE]];
+        if(fk->kind!=OWLY_LINK_TX_UNICAST ||
+           fk->generation!=s->generation ||
+           fk->length<1024u ||
+           fk->bytes[0]!=0x08u)
+            return false;
+        if(k>0u && memcmp(fk->destination,f0->destination,6)!=0)
+            return false;
+        if(now<fk->queued_us || now-fk->queued_us>=hold_us)
+            return false;
+    }
+    return true;
+}
 void owly_link_prefer(struct owly_native_link *s,const uint8_t master[6]) {
     if(s && mac_ok(master)) {
         uint8_t desired[6]={0};
