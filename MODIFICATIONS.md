@@ -1,5 +1,24 @@
 # RTLAirLink modifications
 
+## 2026-12-04 (v1.0.0 — Final RTL8852BE Release)
+
+- **Zero-allocation AWDL RX fast path & faster BlockAck hole recovery (`iPhone → Mac`):**
+  - Added `rtw89_mlme_get_rx_channel_status()` (`rtw89_mlme.c`, `rtw89_glue.c`) so `owly_awdl_deliver_rx()` reads channel/association state without calling `kzalloc(sizeof(struct station_info))` + `sta_statistics()` + `kfree()` on every received AWDL MPDU (`40,000+` times/sec).
+  - Added an acquire-load fast-path guard to `RTLAirLinkFront::owlyFinishDeferredStop()` (`RTLAirLinkFront.cpp`), eliminating a redundant mutex lock/unlock on every IPv6 subframe handed to `awdl0` (`-33%` mutex traffic on the RX hot path).
+  - Tightened RX BlockAck reorder hole timeout (`OWLY_BA_HOLE_US` `32 ms → 16 ms`) and active hole sweep interval (`4 ms → 2 ms`, zero idle cost) to halve worst-case QUIC RX stalls.
+- **AWDL TX traffic telemetry for firmware/PHY/PCIe tuning (routerless & SCC):**
+  - Accumulated AWDL unicast TX packet/byte counts into `rtwdev->stats` / `rtwvif->stats` (`third_party/rtw89/core.c`), enabling `rtw89_track_work` to activate PCIe RX interrupt mitigation (`rtw89_pci_recalc_int_mit`), firmware throughput offload (`rtw89_fw_h2c_tp_offload`), CFO tracking, and BT-coex traffic awareness even in routerless P2P mode.
+- **High-throughput multichannel AWDL (`owly_awdl_mc.h`, `rtw89_glue.c`):**
+  - Replaced busy-transfer interleaved 12-slot schedule (`0x7777`, 8 channel switches/s, 196 ms bursts) with a contiguous two-burst 14-slot schedule (`0x7F7F`, slots `0..6` & `8..14`, leaving slots `7` & `15` for AP checks every ~524 ms) — halving channel switches (`8 → 4/s`), raising AWDL airtime (`75% → 87.5%`), and lengthening continuous bursts `2.3×` (`196 ms → 458 ms`).
+  - Starts multichannel on 5 GHz social channels (`ch 149`, else `44`, else `6`) when associated to a 5 GHz AP for faster intra-band switching, kicks multichannel immediately on AP connect, and backs off idle repolls (`250 ms → 1000 ms`).
+- **S3 sleep/wake fast reconnect, idle power save, & cross-band BT coexistence:**
+  - Resets stale pre-sleep scan state in `RTLAirLink::nativePowerChanged()` on S3 resume, lowers initial rejoin delay (`500 ms → 150 ms`), and probes the last associated frequency first (`~100 ms`) before falling back to a full multi-band scan.
+  - Wires `APPLE80211_IOC_POWERSAVE` to `rtw89_glue_set_powersave()` (`BSS_CHANGED_PS`, opt-out via `-rtw89nops`), letting upstream `rtw89_recalc_lps()` save power on idle single-VIF station links while automatically keeping LPS off whenever AWDL is active.
+  - Extends `rtw89_btc_ntfy_awdl_chan()` / `_run_coex()` (`third_party/rtw89/coex.c`) so 2.4 GHz station links visiting 5 GHz multichannel AWDL switch to 5 GHz FDD (`BTC_WLINK_V0_5G`) for simultaneous Bluetooth audio + 5 GHz AirDrop with zero H2C overhead on 5 GHz ↔ 5 GHz switches.
+- **AWDL cold-boot `wifip2pd` suspend & event-pipe race fix (`RTLAirLinkFront`, `RTLAirBridge`):**
+  - Intercepts `SET 217` (`APPLE80211_IOC_AWDL_OPER_MODE`: `2 = suspend`, `0 = resume`) in `RTLAirLinkFront::owlyOperModeIoctl()` and tracks `OwlyAirLinkUserClient` event-monitor registration (`OwlyNativeEventReady` / `OwlyNativeEventGeneration`) from `RTLAirBridge`.
+  - Defers `IO80211AWDLPeerManager::enableAWDL()` while `wifip2pd` is suspended during Wi-Fi `Assoc`/`WaitForIP` or before its event pipe is registered (plus a `50 ms` post-resume/post-registration settle window), and cleanly re-syncs after resume/daemon restart — preventing `wifip2pd` from discarding `DriverEvent.awdl(.updatedState)` and wedging `awdlEnabled=false` (`errno 65: No route to host` on `awdl0` / AirDrop `en1` fallback or `missingEndpoint` failures on routers without early 802.11d Country IEs).
+
 ## 2026-12-04 (v0.5.1)
 
 - **Strict 5 GHz regulatory compliance for Turkey (`TR`), ETSI/Europe, Japan (`JP`), and Israel (`IL`) (Issue #1):**

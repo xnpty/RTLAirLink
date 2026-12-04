@@ -10,7 +10,7 @@ Engineered from the ground up with our own native macOS AWDL radio, 802.11ax HE-
 
 ---
 
-## Real-World Performance (v0.5.1)
+## Real-World Performance (v1.0.0)
 
 Measured on real hardware (**Realtek RTL8852BE ↔ iPhone 13**, macOS Tahoe 26, ~269 MB file over `awdl0`):
 
@@ -22,33 +22,34 @@ Measured on real hardware (**Realtek RTL8852BE ↔ iPhone 13**, macOS Tahoe 26, 
 | **AirDrop iPhone → Mac (Router & Routerless)** | **`44.6 – 61.1 MB/s`** e2e (`49.9 – 70.6 MB/s` wire) | **`0` `Ierrs`** · `0` out-of-order · identical speed with or without router |
 | **iPhone Mirroring** | **Smooth 60 fps** | Auto-RTG locks `16/16` AWDL slots (`0xffff`) via `rtlairlink-rtgd` |
 
-## What Makes RTLAirLink v0.5.1 Different
+## What Makes RTLAirLink v1.0.0 Different
 
 - **Native 802.11ax HE-SU AWDL Out of the Box:** Boots directly into 5 GHz 80 MHz 2×2 HE-SU (`MCS 0–11`, up to `1,200.9 Mbps` PHY) with automatic `AC_BE` 4 ms TXOP burst (`HE EDCA`) while transferring and clean restoration on idle — zero manual commands required.
 - **Smart Per-Peer HE (Wi-Fi 6) → VHT80 (Wi-Fi 5 / AC) Auto-Fallback:** Automatically verifies Wi-Fi 6 Apple peers (`HE-SU verified`, zero hot-path overhead) while transparently falling back to full `VHT80 802.11ac` (`866.7 Mbps`) for older Wi-Fi 5 Apple devices — independently per peer, without affecting concurrent Wi-Fi 6 transfers or false-triggering on brief channel hops or weak signal.
-- **HTTP/3 QUIC Micro-Coalescing (`180 µs`):** Our `thread_call` micro-coalescer packs single-packet userspace QUIC bursts into full 3-subframe A-MSDUs (`2.98–3.00` subframes/MPDU) while immediately bypassing ACKs and control frames (`< 1024 B`), nearly tripling HTTP/3 QUIC AirDrop throughput (`~24.5 MB/s` → `65.40 MB/s`).
+- **HTTP/3 QUIC Micro-Coalescing (`180 µs`) & Zero-Allocation RX Fast Path:** Packs single-packet userspace QUIC bursts into full 3-subframe A-MSDUs (`2.98–3.00` subframes/MPDU) while immediately bypassing ACKs and control frames (`< 1024 B`). On receive, eliminates per-packet MLME heap allocations (`40k+/s`) and redundant mutex traffic (`-33%`), with `16 ms` RX BlockAck hole recovery and full AWDL TX telemetry driving PCIe interrupt coalescing, firmware throughput offload, CFO tracking, and FDD Bluetooth coexistence.
+- **High-Throughput Multichannel AWDL & Daily-Driver Polish:** Uses a contiguous 14-slot two-burst schedule (`0x7F7F`, `87.5%` AWDL airtime, `458 ms` bursts, `4` switches/s) with 5 GHz-first channel selection when associated to a non-social 5 GHz AP, fast S3 sleep/wake reconnect, idle single-VIF `APPLE80211_IOC_POWERSAVE` LPS, and strict 5 GHz regulatory compliance (`TR`, `IL`, `JP`, ETSI/CEPT, FCC/APAC).
 - **Hardware-Safe SRAM / TXBD Architecture:** Automatically adapts A-MSDU caps to each chip's hardware FIFO (`4,900 B` / 3 subframes on `192 KB` `RTL8852BE`, scaling up to `7,800 B` / 5 subframes on large-FIFO chips), reserves `16` TXBD slots for concurrent Wi-Fi traffic, flushes PCI doorbells before every TXBD reclaim (`0` TX drops / `0` DMA hangs), and recovers ADDBA timeouts in `500 ms` instead of stalling for `5 s`.
 - **Full Apple Continuity & Smooth 60 fps iPhone Mirroring (`rtlairlink-rtgd`):** Supports **Handoff, Universal Clipboard, Continuity Camera, Instant Hotspot, Sidecar, AirDrop, and iPhone Mirroring** natively over `en1` + `awdl0` (with Bluetooth enabled). Built-in AWDL RTG Peer Cache + our lightweight LaunchDaemon automatically locks `16/16` AWDL slots (`0xffff`) whenever iPhone Mirroring connects and releases them cleanly on disconnect.
 
 ---
 
-## Install v0.5.1 (All-in-One)
+## Install v1.0.0 (All-in-One)
 
 ### One-command Terminal install (recommended)
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/install-rtlairlink.sh | bash
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-rtlairlink.sh | bash
 ~~~
 
 Include bundled Realtek USB Bluetooth kexts (`BlueToolFixup.kext` + `RealtekBluetoothFirmware.kext` + `-btlfxallowanyaddr` + Bluetooth NVRAM keys):
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/install-rtlairlink.sh | bash -s -- --with-bluetooth
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-rtlairlink.sh | bash -s -- --with-bluetooth
 ~~~
 
 ### Offline / GUI install
 
-1. Download and extract [RTLAirLink-v0.5.1-x86_64.zip](https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/RTLAirLink-v0.5.1-x86_64.zip).
+1. Download and extract [RTLAirLink-v1.0.0-x86_64.zip](https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/RTLAirLink-v1.0.0-x86_64.zip).
 2. Open `Install-RTLAirLink.command`, verify the target EFI and preview, then enter `y` to back up and install.
 3. Restart macOS.
 
@@ -85,7 +86,7 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/install-
 
 - **Dry-run preview (no EFI writes):**
   ~~~bash
-  curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/install-rtlairlink.sh | bash -s -- --efi /Volumes/EFI --dry-run
+  curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-rtlairlink.sh | bash -s -- --efi /Volumes/EFI --dry-run
   ~~~
 - **Check loaded kexts after reboot:**
   ~~~bash

@@ -432,7 +432,7 @@ void RTLAirLinkFront::stop(IOService *provider)
              * is still attaching. Keep provider alive for the deferred stop. */
             if (!_owlyDeferredStopProvider && provider) {
                 provider->retain();
-                _owlyDeferredStopProvider = provider;
+                __atomic_store_n(&_owlyDeferredStopProvider, provider, __ATOMIC_RELEASE);
             }
             IOLockUnlock(_owlyVifLock);
             LOG("OWLY M2.2: nested stop deferred until callback unwinds");
@@ -522,12 +522,13 @@ void RTLAirLinkFront::owlyStopVifOnGate()
 
 void RTLAirLinkFront::owlyFinishDeferredStop()
 {
-    if (!_owlyVifLock) return;
+    if (!_owlyVifLock || !__atomic_load_n(&_owlyDeferredStopProvider, __ATOMIC_ACQUIRE))
+        return;
     IOService *provider = nullptr;
     IOLockLock(_owlyVifLock);
     if (!_owlyAWDLRequestBusy && !_owlyVifBusy && !_owlyVifMethodBusy) {
         provider = _owlyDeferredStopProvider;
-        _owlyDeferredStopProvider = nullptr;
+        __atomic_store_n(&_owlyDeferredStopProvider, static_cast<IOService *>(nullptr), __ATOMIC_RELEASE);
     }
     IOLockUnlock(_owlyVifLock);
     if (provider) {
@@ -1011,6 +1012,108 @@ int RTLAirLinkFront::owlyServiceIoctlOnGate(OwlyServiceCall *call)
 }
 #endif
 
+#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+/* Track wifip2pd's AWDL suspend/resume transitions (SET 217: op_mode 2 =
+ * suspended, 0 = normal). While wifip2pd is suspended during Wi-Fi Assoc or
+ * WaitForIP, it ignores DriverEvent.awdl(.updatedState) events. Deferring
+ * enableAWDL() until after resume (plus a brief settle window so userspace
+ * clears isSuspended) prevents wifip2pd from wedging with awdlEnabled=false. */
+bool RTLAirLinkFront::owlyOperModeIoctl(IO80211Interface *interface,
+    IO80211VirtualInterface *vif, ifnet_t net, unsigned long command,
+    void *envelope, int *result)
+{
+    if (!result || command != SIOCSA80211 || !vif || !envelope || !_owlyVifLock)
+        return false;
+    IOLockLock(_owlyVifLock);
+    const bool ours = !_owlyAWDLStopping && vif == _owlyAttachedAWDL && !_owlyAWDLPendingBSD;
+    IOLockUnlock(_owlyVifLock);
+    if (!ours) return false;
+    const auto *request = static_cast<const apple80211req *>(envelope);
+    if (request->req_type != APPLE80211_IOC_AWDL_OPER_MODE) return false;
+
+    if (current_task() != kernel_task) {
+        OwlyEntitlement::Result auth;
+        if (!OwlyEntitlement::authorize(current_task(), auth))
+            return false;
+    }
+
+    struct apple80211_opmode_data op = {};
+    bool haveMode = false;
+    if (request->req_len >= sizeof(op) && request->req_len <= 64 && request->req_data) {
+        if (current_task() == kernel_task) {
+            memcpy(&op, request->req_data, sizeof(op));
+            haveMode = true;
+        } else if (::copyin(CAST_USER_ADDR_T(request->req_data), &op, sizeof(op)) == 0) {
+            haveMode = true;
+        }
+    } else if (request->req_len == 0) {
+        op.op_mode = static_cast<uint32_t>(request->req_val);
+        haveMode = true;
+    }
+    if (!haveMode) return false;
+
+    const bool suspending = (op.op_mode == 2u);
+    bool prevSuspended = false;
+    uint64_t prevSuspendAbs = 0;
+    if (suspending) {
+        const uint64_t nowAbs = mach_absolute_time();
+        IOLockLock(_owlyVifLock);
+        prevSuspended = _owlyNativeSuspended;
+        prevSuspendAbs = _owlyNativeSuspendAbs;
+        _owlyNativeSuspended = true;
+        if (!prevSuspended) _owlyNativeSuspendAbs = nowAbs;
+        IOLockUnlock(_owlyVifLock);
+    }
+
+    const int rc = IO80211Controller::apple80211_ioctl(interface, vif, net, command, envelope);
+
+    if (suspending) {
+        uint64_t count = 0;
+        IOLockLock(_owlyVifLock);
+        if (rc != 0) {
+            _owlyNativeSuspended = prevSuspended;
+            _owlyNativeSuspendAbs = prevSuspendAbs;
+        } else {
+            count = ++_owlyNativeSuspendCount;
+        }
+        IOLockUnlock(_owlyVifLock);
+        if (rc == 0) {
+            setProperty("OwlyNativeSuspended", true);
+            setProperty("OwlyNativeSuspendCount", count, 64);
+        }
+    } else if (rc == 0) {
+        uint64_t settle = 0, window2s = 0;
+        nanoseconds_to_absolutetime(50ULL * 1000000ULL, &settle);
+        nanoseconds_to_absolutetime(2000ULL * 1000000ULL, &window2s);
+        const uint64_t nowAbs = mach_absolute_time();
+        bool wasSuspended = false;
+        uint64_t count = 0;
+        IOLockLock(_owlyVifLock);
+        wasSuspended = _owlyNativeSuspended;
+        _owlyNativeSuspended = false;
+        if (wasSuspended) {
+            _owlyNativeResumeAfterAbs = nowAbs + settle;
+            if (!__atomic_load_n(&_owlyNativeEnabled, __ATOMIC_ACQUIRE) ||
+                (_owlyNativeLastEnableAbs &&
+                 (_owlyNativeLastEnableAbs >= _owlyNativeSuspendAbs ||
+                  (_owlyNativeSuspendAbs - _owlyNativeLastEnableAbs) <= window2s))) {
+                _owlyNativeResumeResync = true;
+            }
+            count = ++_owlyNativeResumeCount;
+        }
+        IOLockUnlock(_owlyVifLock);
+        setProperty("OwlyNativeSuspended", false);
+        if (wasSuspended) {
+            setProperty("OwlyNativeResumeCount", count, 64);
+            owlyNativeSchedule(50000u, true);
+        }
+    }
+
+    *result = rc;
+    return true;
+}
+#endif
+
 int RTLAirLinkFront::opSuperIoctl(void *ctx, void *interface, void *vif, void *ifnet,
                                     unsigned long cmd, void *data)
 {
@@ -1023,6 +1126,13 @@ int RTLAirLinkFront::opSuperIoctl(void *ctx, void *interface, void *vif, void *i
             static_cast<IO80211VirtualInterface *>(vif), static_cast<ifnet_t>(ifnet),
             cmd, data, &serviceResult))
         return serviceResult;
+#endif
+#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+    int operModeResult = ENXIO;
+    if (self->owlyOperModeIoctl(static_cast<IO80211Interface *>(interface),
+            static_cast<IO80211VirtualInterface *>(vif), static_cast<ifnet_t>(ifnet),
+            cmd, data, &operModeResult))
+        return operModeResult;
 #endif
     const int result = self->IO80211Controller::apple80211_ioctl(
         static_cast<IO80211Interface *>(interface), static_cast<IO80211VirtualInterface *>(vif),
@@ -2206,6 +2316,16 @@ SInt32 RTLAirLinkFront::owlyDisableVirtualInterfaceOnGate(IO80211VirtualInterfac
         interface->IO80211VirtualInterface::setLinkState(kIO80211NetworkLinkDown, 1);
         setProperty("OwlyServiceCarrierPrepared", 0ULL, 32);
         setProperty("OwlyServiceSystemEnableRequested", 0ULL, 32);
+#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+        IOLockLock(_owlyVifLock);
+        _owlyNativeSuspended = false;
+        _owlyNativeResumeResync = false;
+        _owlyNativeSuspendAbs = 0;
+        _owlyNativeResumeAfterAbs = 0;
+        _owlyNativeLastEnableAbs = 0;
+        IOLockUnlock(_owlyVifLock);
+        setProperty("OwlyNativeSuspended", false);
+#endif
     }
 #endif
     if (interface && owlyVifIsTracked(interface) &&

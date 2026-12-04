@@ -118,12 +118,15 @@ private:
     void owlyNativeRelease(IO80211VirtualInterface *,OSObject *);
     bool owlyNativeAcquireData(IO80211VirtualInterface **);
     void owlyNativeReleaseData(IO80211VirtualInterface *);
+    bool owlyOperModeIoctl(IO80211Interface *, IO80211VirtualInterface *,
+                           ifnet_t, unsigned long, void *, int *);
     thread_call_t _owlyNativeCall=nullptr;
     thread_t _owlyNativeCallbackThread=nullptr;
     thread_t _owlyNativeOwnerThread=nullptr;
     OSObject *_owlyNativePeer=nullptr;
     IO80211VirtualInterface *_owlyNativePeerVif=nullptr;
     bool _owlyNativeClosed=true,_owlyNativePending=false,_owlyNativeEnabled=false;
+    bool _owlyNativeSuspended=false,_owlyNativeResumeResync=false;
     unsigned _owlyNativeUsers=0,_owlyNativeDataUsers=0,_owlyNativeTicks=0,_owlyServiceWaiters=0;
     uint64_t _owlyServiceBusyWaits=0;
     uint16_t _owlyNativeLastWindow=0;
@@ -132,6 +135,10 @@ private:
     bool _owlyNativeEnableIssued=false;
     uint8_t _owlyNativeProgrammedChannel=0;
     uint64_t _owlyNativeProgrammedGeneration=0;
+    uint64_t _owlyNativeSuspendAbs=0,_owlyNativeResumeAfterAbs=0;
+    uint64_t _owlyNativeLastEnableAbs=0,_owlyNativeEventReadyAbs=0;
+    uint64_t _owlyNativeLastEventGen=0;
+    uint64_t _owlyNativeSuspendCount=0,_owlyNativeResumeCount=0,_owlyNativeDeferredEnables=0;
     uint64_t _owlyNativeTXSamples=0;
     uint64_t _owlyNativeRepairAfterUS=0,_owlyNativeGateRecoveries=0,_owlyNativeGateBlocked=0;
     uint64_t _owlyNativePeerRebindings=0,_owlyNativeActionsProcessed=0,_owlyNativeActionsUnprocessed=0;

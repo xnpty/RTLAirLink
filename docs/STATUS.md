@@ -1,6 +1,6 @@
-# RTLAirLink 0.5.0 Verification
+# RTLAirLink 1.0.0 Verification
 
-The v0.5.0 cohort was verified on real hardware with a **Realtek RTL8852BE (`10ec:b852`)** running **macOS Tahoe 26 (build 25G241)** and **OpenCore 1.0.9**, paired with an **iPhone 13 (`iPhone14,5`)**, using a ~269 MB test file across HTTP/3 QUIC and HTTP/1.1 TCP, both with router (`en1` on ch 149) and routerless peer-to-peer.
+The live hardware RF baseline below was verified on a **Realtek RTL8852BE (`10ec:b852`)** running **macOS Tahoe 26 (build 25G241)** and **OpenCore 1.0.9**, paired with an **iPhone 13 (`iPhone14,5`)**, using a ~269 MB test file across HTTP/3 QUIC and HTTP/1.1 TCP, both with router (`en1` on ch 149) and routerless peer-to-peer. **v1.0.0** builds directly on that verified baseline with zero-allocation RX fast-path, tighter `16 ms` RX BA hole recovery, AWDL TX traffic telemetry for firmware/PCIe/CFO/BT-coex tuning, 14-slot contiguous multichannel AWDL (`0x7F7F`), S3 wake fast reconnect, and idle `APPLE80211_IOC_POWERSAVE` LPS wiring — all verified through the full host, ASan/UBSan, ABI, and KPI test suites.
 
 ## AirDrop (`awdl0`, `transport: "awdl"`, ch 149 802.11ax HE-SU 80 MHz 2×2)
 

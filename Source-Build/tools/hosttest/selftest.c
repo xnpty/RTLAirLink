@@ -759,8 +759,14 @@ static void test_owly_mc(void)
     CHECK(owly_mc_pick_slots(0, 0, false) == 0x0101);
     /* Peers, every slot on ch 6: six, interleaved (0 8 4 12 2 10). */
     CHECK(owly_mc_pick_slots(0xffff, 2, false) == 0x1515);
-    /* Data in flight: twelve slots, the AP keeps four. */
-    CHECK(__builtin_popcount(owly_mc_pick_slots(0xffff, 1, true)) == 12);
+    /* Data in flight: fourteen contiguous two-burst slots (0..6 and 8..14),
+     * leaving slots 7 and 15 for the AP (~524 ms check interval, 4 switches/s). */
+    CHECK(owly_mc_pick_slots(0xffff, 1, true) == 0x7f7f);
+    CHECK(__builtin_popcount(owly_mc_pick_slots(0xffff, 1, true)) == 14);
+    /* Sparse peer schedule while busy still overlaps only peer slots (+ slot 0). */
+    CHECK(owly_mc_pick_slots(0x00ff, 1, true) == 0x00ff);
+    CHECK(owly_mc_pick_slots(0xfeff, 1, true) == 0x7eff);
+    CHECK(__builtin_popcount(owly_mc_pick_slots(0xfeff, 1, true)) == 14);
     /* Keep slot 0 and overlap the peers in the remaining visits. */
     CHECK(owly_mc_pick_slots(0x00f0, 1, false) == 0x00f1);
     CHECK(owly_mc_pick_slots(0x0404, 1, false) == 0x0405);

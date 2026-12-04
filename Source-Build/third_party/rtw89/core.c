@@ -1578,6 +1578,21 @@ static int rtw89_core_tx_write_link(struct rtw89_dev *rtwdev,
 		rtw89_traffic_stats_accu(rtwdev, rtwvif, skb, true, true);
 		rtw89_wow_parse_akm(rtwdev, skb);
 	}
+#if defined(RTW89_MACOS) && defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+	else if (rtwsta_link && rtwsta_link->rtwsta->owly_awdl) {
+		const struct ieee80211_hdr *hdr = (const void *)skb->data;
+
+		if (ieee80211_is_data(hdr->frame_control) &&
+		    !is_multicast_ether_addr(hdr->addr1)) {
+			rtwdev->stats.tx_cnt++;
+			rtwdev->stats.tx_unicast += skb->len;
+			if (rtwvif) {
+				rtwvif->stats.tx_cnt++;
+				rtwvif->stats.tx_unicast += skb->len;
+			}
+		}
+	}
+#endif
 	rtw89_core_tx_update_desc_info(rtwdev, &tx_req);
 #if defined(RTW89_MACOS) && defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
 	owly_native_txwd_note(rtwdev, &tx_req);

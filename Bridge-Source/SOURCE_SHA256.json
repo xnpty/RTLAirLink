@@ -1,5 +1,5 @@
 {
-  "Info.plist": "326bac00e28e7cd25747829402674a937f3fd83eb8827da2303792f45e188d5c",
+  "Info.plist": "49874caebbbc7595cc330b3c35ba5f0ad0cefe6f22828b2601a96ef9c1b4fd3f",
   "LICENSE": "edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6",
   "Makefile": "ae6f4933088389acc16d1584b3def5ab4aa2666ec9d7eedd76dea3274a4d185d",
   "SDK_LOCK.json": "849de90e303bf622e548332b471f1180255e2f09336a6da240752dcd4637b7f0",
@@ -16,8 +16,8 @@
   "src/OwlyStartupPlan.hpp": "c67e44554ba7353b9318f87201ac1136f7f1802043297ab8bec88dd564da4524",
   "src/OwlyStatus.hpp": "96f29ab085c15728706dc6496668b8ff2693a663e4a5d1497fffe87b20d18d91",
   "src/OwlyTargets.hpp": "d8ba0b2f9225f67f49fd3d2b9a7f9554bda0450b43b95d791903c481b1a1f37d",
-  "src/Plugin.cpp": "e66fd23b07381ab0b26acea4c28ae5ccfdae584bb9e3384e142a30f29608d7cf",
-  "src/ReleaseVersion.hpp": "c5aa5f7039e41123021aa779a1347d6bae1eda2ea8a03b94394d87e4bfd45834",
+  "src/Plugin.cpp": "e9690aa9d9b691788858746f4d1b0a88880db04400cf814cce254ecaabaca04f",
+  "src/ReleaseVersion.hpp": "f6e0d839aab256d2e8abc79150ebd89c2cb84ae87443c9a2610964808ca874a1",
   "src/Service.cpp": "10577555af2dfe297bde82d3c46e1541a88d0d7dbc634d40d8a05fdddb4423f9",
   "src/Status.cpp": "c3ee63dbcad2b5325cbff659fa57285bbe4ccdf79c1f4f7e9611cc286495e222",
   "src/kmod_info.c": "233e59c2d59c1e7d71c9830251a12a47903384743bd481d93238c2f6d525fe7a",

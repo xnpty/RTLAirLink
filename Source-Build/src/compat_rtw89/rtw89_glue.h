@@ -455,6 +455,14 @@ void rtw89_glue_set_ppdu_flush(bool on);
 void rtw89_glue_set_rejoin(bool on);
 
 /*
+ * Station idle power save (802.11 LPS), requested by macOS via
+ * APPLE80211_IOC_POWERSAVE. Upstream rtw89_recalc_lps() keeps LPS disabled
+ * while the auxiliary AWDL VIF is present, so enabling this saves power on
+ * idle single-VIF station links without disturbing AWDL.
+ */
+void rtw89_glue_set_powersave(bool on);
+
+/*
  * A received frame's hardware arrival time, moved into the clock the driver
  * keeps time with. False until an offset between the two has been measured.
  * Only meaningful for a frame whose status carried RX_FLAG_MACTIME_START.

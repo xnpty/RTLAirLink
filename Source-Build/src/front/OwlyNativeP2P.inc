@@ -162,6 +162,10 @@ void RTLAirLinkFront::owlyNativeCapture(IO80211VirtualInterface *vif,IO80211Peer
         __atomic_store_n(&_owlyNativeEnabled,false,__ATOMIC_RELEASE);
         _owlyNativeEnableIssued=false;_owlyNativeProgrammedChannel=0;
         _owlyNativeProgrammedGeneration=0;
+        _owlyNativeSuspended=false;_owlyNativeResumeResync=false;
+        _owlyNativeSuspendAbs=0;_owlyNativeResumeAfterAbs=0;
+        _owlyNativeLastEnableAbs=0;_owlyNativeEventReadyAbs=0;
+        _owlyNativeLastEventGen=0;
         _owlyNativeHaveWindow=false;peer=nullptr;vif=nullptr;
     }
     IOLockUnlock(_owlyVifLock);
@@ -263,6 +267,10 @@ void RTLAirLinkFront::owlyNativeStop()
     __atomic_store_n(&_owlyNativeEnabled,false,__ATOMIC_RELEASE);
     _owlyNativeEnableIssued=false;_owlyNativeProgrammedChannel=0;
     _owlyNativeProgrammedGeneration=0;
+    _owlyNativeSuspended=false;_owlyNativeResumeResync=false;
+    _owlyNativeSuspendAbs=0;_owlyNativeResumeAfterAbs=0;
+    _owlyNativeLastEnableAbs=0;_owlyNativeEventReadyAbs=0;
+    _owlyNativeLastEventGen=0;
     _owlyPeerCacheHead=0;_owlyPeerCacheCount=0;
     _owlyUmiHead=0;_owlyUmiCount=0;
     IOLockUnlock(_owlyVifLock);
@@ -282,9 +290,36 @@ void RTLAirLinkFront::owlyNativeTick(thread_call_param_t context,thread_call_par
         int ready=there && self->_back.native_window ? self->_back.native_window(self->_back.ctx,&window) : -1;
         self->backLeave();
         const bool abiReady=self->getProperty("OwlyNativeABIReady")==kOSBooleanTrue;
+        const bool eventReady=self->getProperty("OwlyNativeEventReady")==kOSBooleanTrue;
+        uint64_t eventGen=0;
+        if(OSObject *genObj=self->copyProperty("OwlyNativeEventGeneration")) {
+            if(auto *genNum=OSDynamicCast(OSNumber,genObj))
+                eventGen=genNum->unsigned64BitValue();
+            genObj->release();
+        }
+        const bool clientReady=abiReady && eventReady;
+        if(clientReady && eventGen && eventGen!=self->_owlyNativeLastEventGen) {
+            /* Track each wifip2pd event-pipe registration even before a channel
+             * is bound so we never mistake an initial boot transition for a
+             * daemon restart during an active suspend window. */
+            uint64_t settle=0;
+            nanoseconds_to_absolutetime(50ULL*1000000ULL,&settle);
+            IOLockLock(self->_owlyVifLock);
+            const uint64_t prevGen=self->_owlyNativeLastEventGen;
+            self->_owlyNativeLastEventGen=eventGen;
+            self->_owlyNativeEventReadyAbs=mach_absolute_time()+settle;
+            if(prevGen!=0) {
+                self->_owlyNativeSuspended=false;
+                self->_owlyNativeResumeAfterAbs=0;
+            }
+            self->_owlyNativeResumeResync=true;
+            IOLockUnlock(self->_owlyVifLock);
+            __atomic_store_n(&self->_owlyNativeEnabled,false,__ATOMIC_RELEASE);
+            if(prevGen!=0)self->setProperty("OwlyNativeSuspended",false);
+        }
         if(!window.active)self->_owlyNativeHaveWindow=false;
-        if(ready || !abiReady)__atomic_store_n(&self->_owlyNativeEnabled,false,__ATOMIC_RELEASE);
-        if(!ready && abiReady && self->_workLoop && !self->_workLoop->inGate()) {
+        if(ready || !clientReady)__atomic_store_n(&self->_owlyNativeEnabled,false,__ATOMIC_RELEASE);
+        if(!ready && clientReady && self->_workLoop && !self->_workLoop->inGate()) {
             struct GateRead {IO80211VirtualInterface *vif;OSObject *peer,*bound;
                 owly_native_peer_gate value;bool valid,matches;}
                 gate={vif,peer,nullptr,{},false,false};
@@ -413,17 +448,35 @@ void RTLAirLinkFront::owlyNativeTick(thread_call_param_t context,thread_call_par
             if(gate.value.sync_state==0)self->_owlyNativeHaveWindow=false;
             /* Apple enableAWDL supplies the first SET151 and SET117. A bound,
              * enabled VIF is enough to enter that transaction before an AW
-             * exists. Window events still require a running schedule. */
-            if((window.channel==6 || window.channel==44 || window.channel==149) &&
-               (newEpoch || window.sampled_us>=self->_owlyNativeRepairAfterUS) &&
-               (!self->_owlyNativeEnabled ||
+             * exists. Window events still require a running schedule. Do not
+             * fire enableAWDL while wifip2pd is suspended (SET 217 op_mode=2)
+             * or still settling after resume / event-pipe registration, since
+             * wifip2pd discards DriverEvent.awdl(.updatedState) while suspended. */
+            const uint64_t nowAbs=mach_absolute_time();
+            IOLockLock(self->_owlyVifLock);
+            const bool suspended=self->_owlyNativeSuspended;
+            const bool resumeSettling=!suspended && self->_owlyNativeResumeAfterAbs &&
+                nowAbs<self->_owlyNativeResumeAfterAbs;
+            const bool eventSettling=self->_owlyNativeEventReadyAbs &&
+                nowAbs<self->_owlyNativeEventReadyAbs;
+            const bool resumeResync=self->_owlyNativeResumeResync;
+            IOLockUnlock(self->_owlyVifLock);
+            const bool canEnable=!suspended && !resumeSettling && !eventSettling;
+            const bool wantsEnable=(window.channel==6 || window.channel==44 || window.channel==149) &&
+               (newEpoch || resumeResync || window.sampled_us>=self->_owlyNativeRepairAfterUS) &&
+               (!self->_owlyNativeEnabled || resumeResync ||
                 self->_owlyNativeProgrammedChannel!=window.channel ||
-                self->_owlyNativeProgrammedGeneration!=window.generation)) {
+                self->_owlyNativeProgrammedGeneration!=window.generation);
+            if(wantsEnable && !canEnable) {
+                ++self->_owlyNativeDeferredEnables;
+                if(self->_owlyNativeDeferredEnables<=4 || !(self->_owlyNativeDeferredEnables%32))
+                    self->setProperty("OwlyNativeDeferredEnables",self->_owlyNativeDeferredEnables,64);
+            } else if(wantsEnable) {
                 vif->IO80211VirtualInterface::setEnabledBySystem(true);
                 vif->IO80211VirtualInterface::setLinkState(kIO80211NetworkLinkUp,1);
                 int result=kIOReturnNotReady;
                 if(owlyNativeDecompressionGuards()) {
-                    if(!self->_owlyNativeEnableIssued ||
+                    if(!self->_owlyNativeEnableIssued || resumeResync ||
                        self->_owlyNativeProgrammedGeneration!=window.generation) {
                         owly_peer_enable(peer,"Owly native peer/data");
                         owly_peer_changed(peer,7);
@@ -472,6 +525,10 @@ void RTLAirLinkFront::owlyNativeTick(thread_call_param_t context,thread_call_par
                         self->_owlyNativeProgrammedChannel=window.channel;
                         self->_owlyNativeProgrammedGeneration=window.generation;
                         self->_owlyNativeHaveWindow=false;
+                        IOLockLock(self->_owlyVifLock);
+                        self->_owlyNativeLastEnableAbs=mach_absolute_time();
+                        self->_owlyNativeResumeResync=false;
+                        IOLockUnlock(self->_owlyVifLock);
                     }
                 }
                 __atomic_store_n(&self->_owlyNativeEnabled,result==0,__ATOMIC_RELEASE);
@@ -522,6 +579,7 @@ void RTLAirLinkFront::owlyNativeTick(thread_call_param_t context,thread_call_par
                 }
             }
             if(window.active)next=window.until_next_tu ? (uint64_t)window.until_next_tu*1024u : 1024u;
+            if(wantsEnable && !canEnable && !suspended && next>25000u)next=25000u;
         }
         if(++self->_owlyNativeTicks<=4 || !(self->_owlyNativeTicks%64)) {
             self->setProperty("OwlyNativeActionsObserved",window.actions,64);

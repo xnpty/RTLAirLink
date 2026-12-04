@@ -296,6 +296,7 @@ void rtw89_mlme_set_he(bool on);
 bool rtw89_mlme_get_he(void);
 void rtw89_mlme_disconnect(u16 reason);
 void rtw89_mlme_get_status(struct rtw89_mlme_status *status);
+void rtw89_mlme_get_rx_channel_status(struct rtw89_mlme_status *status);
 /* A received management frame that is not a beacon or probe response; takes
  * the skb. Any context: the frame is queued and handled under the wiphy mutex. */
 void rtw89_mlme_rx(struct sk_buff *skb);

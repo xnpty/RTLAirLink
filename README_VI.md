@@ -10,7 +10,7 @@
 
 ---
 
-## Hiệu năng thực tế (v0.5.1)
+## Hiệu năng thực tế (v1.0.0)
 
 Đo trực tiếp trên phần cứng thật (**Realtek RTL8852BE ↔ iPhone 13**, macOS Tahoe 26, file ~269 MB qua `awdl0`):
 
@@ -22,33 +22,34 @@
 | **AirDrop iPhone → Mac (Có & không router)** | **`44.6 – 61.1 MB/s`** thực tế (`49.9 – 70.6 MB/s` wire) | **`0` `Ierrs`** · `0` out-of-order · có và không router nhanh như nhau |
 | **iPhone Mirroring** | **Mượt 60 fps** | Auto-RTG tự khóa đủ `16/16` slot AWDL (`0xffff`) qua `rtlairlink-rtgd` |
 
-## Điểm nổi bật trên RTLAirLink v0.5.1
+## Điểm nổi bật trên RTLAirLink v1.0.0
 
 - **AWDL Wi-Fi 6 (802.11ax HE-SU) bật sẵn ngay từ lúc boot:** Khởi động trực tiếp vào chế độ 5 GHz 80 MHz 2×2 HE-SU (`MCS 0–11`, lên tới `1,200.9 Mbps` PHY), tự bật `AC_BE` 4 ms TXOP burst (`HE EDCA`) khi truyền file và tự trả về mặc định khi rảnh — không cần gõ thêm bất kỳ lệnh nào.
 - **Tự động fallback thông minh HE (Wi-Fi 6) → VHT80 (Wi-Fi 5 / AC) theo từng thiết bị:** Tự động xác thực máy Apple có Wi-Fi 6 (`HE-SU verified`, `0` overhead ở đường truyền chính), đồng thời tự chuyển mượt sang `VHT80 802.11ac` (`866.7 Mbps`) cho các máy Apple đời cũ chỉ có Wi-Fi 5 — độc lập theo từng peer, không ảnh hưởng máy Wi-Fi 6 chạy song song và miễn nhiễm với nhiễu nhảy kênh ngắn hay sóng yếu.
-- **Gom gói vi giây cho HTTP/3 QUIC (`180 µs`):** Cơ chế micro-coalescing bằng `thread_call` tự gom các gói QUIC đơn lẻ từ userspace thành đủ 3-subframe A-MSDU (`2.98–3.00` subframes/MPDU) trong khi vẫn cho đi thẳng lập tức mọi gói ACK và điều khiển (`< 1024 B`), giúp tốc độ AirDrop HTTP/3 QUIC tăng gần gấp 3 lần (`~24.5 MB/s` → `65.40 MB/s`).
+- **Gom gói vi giây HTTP/3 QUIC (`180 µs`) & Đường nhận RX zero-allocation:** Tự gom các gói QUIC đơn lẻ thành đủ 3-subframe A-MSDU (`2.98–3.00` subframes/MPDU) trong khi cho đi thẳng mọi gói ACK/điều khiển (`< 1024 B`). Ở chiều nhận `iPhone → Mac`, loại bỏ hoàn toàn hơn `40.000` lần cấp phát heap MLME mỗi giây và giảm `33%` khóa mutex trên từng gói IPv6, rút ngắn thời gian thoát lỗ hổng BlockAck (`32 ms → 16 ms`) và nạp đầy đủ telemetry lưu lượng TX AWDL cho PCIe interrupt coalescing, firmware throughput offload, CFO tracking và Bluetooth coex FDD.
+- **Multichannel AWDL hiệu năng cao & Hoàn thiện dùng hằng ngày:** Chuyển lịch truyền đa kênh sang 2 cụm liên tục `14/16` slot (`0x7F7F`, `87.5%` airtime, cụm `458 ms`, giảm một nửa số lần nhảy kênh `8 → 4 lần/s`), ưu tiên nhảy nội băng `5 GHz` khi router 5 GHz ở kênh khác, tối ưu tốc độ kết nối lại sau S3 sleep/wake, nối `APPLE80211_IOC_POWERSAVE` cho LPS khi rảnh đơn VIF và tuân thủ chặt quy định kênh 5 GHz theo quốc gia (`TR`, `IL`, `JP`, ETSI/CEPT, FCC/APAC).
 - **Kiến trúc bảo vệ SRAM / TXBD theo phần cứng chip:** Tự đọc `chip->max_amsdu_limit` để giới hạn an toàn (`4,900 B` / 3 subframes trên `RTL8852BE` FIFO `192 KB`, tự mở lên `7,800 B` / 5 subframes trên chip FIFO lớn), giữ dự phòng `16` slot TXBD cho Wi-Fi `en1`, flush doorbell trước mọi bước thu hồi TXBD (`0` TX drops / `0` treo DMA) và hồi phục ADDBA timeout chỉ trong `500 ms` thay vì bị phạt `5 s`.
 - **Đầy đủ Apple Continuity & iPhone Mirroring 60 fps mượt mà (`rtlairlink-rtgd`):** Hỗ trợ trọn bộ **Handoff, Universal Clipboard (sao chép chung), Continuity Camera, Instant Hotspot, Sidecar, AirDrop và iPhone Mirroring** hoạt động tự nhiên qua `en1` + `awdl0` (khi bật kèm Bluetooth). RTG Peer Cache tích hợp trong kext kết hợp dịch vụ nền nhẹ tự động khóa `16/16` slot AWDL (`0xffff`) khi mở iPhone Mirroring và tự nhả sạch khi đóng.
 
 ---
 
-## Cài đặt v0.5.1 (Tất-cả-trong-một)
+## Cài đặt v1.0.0 (Tất-cả-trong-một)
 
 ### Cài nhanh bằng 1 lệnh Terminal (khuyên dùng)
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/install-rtlairlink.sh | bash
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-rtlairlink.sh | bash
 ~~~
 
 Cài kèm luôn bộ kext Bluetooth Realtek USB đã đóng gói sẵn (`BlueToolFixup.kext` + `RealtekBluetoothFirmware.kext` + `-btlfxallowanyaddr` + khóa NVRAM Bluetooth):
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/install-rtlairlink.sh | bash -s -- --with-bluetooth
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-rtlairlink.sh | bash -s -- --with-bluetooth
 ~~~
 
 ### Cài offline / bằng file ZIP
 
-1. Tải và giải nén [RTLAirLink-v0.5.1-x86_64.zip](https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/RTLAirLink-v0.5.1-x86_64.zip).
+1. Tải và giải nén [RTLAirLink-v1.0.0-x86_64.zip](https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/RTLAirLink-v1.0.0-x86_64.zip).
 2. Mở `Install-RTLAirLink.command`, kiểm tra đúng phân vùng EFI trong bản xem trước rồi gõ `y` để sao lưu và cài.
 3. Khởi động lại macOS.
 
@@ -85,7 +86,7 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/install-
 
 - **Chạy thử xem trước (không ghi EFI):**
   ~~~bash
-  curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/install-rtlairlink.sh | bash -s -- --efi /Volumes/EFI --dry-run
+  curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-rtlairlink.sh | bash -s -- --efi /Volumes/EFI --dry-run
   ~~~
 - **Kiểm tra kext đã nạp sau khi khởi động lại:**
   ~~~bash

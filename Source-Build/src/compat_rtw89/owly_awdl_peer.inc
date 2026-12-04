@@ -187,7 +187,7 @@ static void owly_peer_reorder_run(struct work_struct *work)
  spin_unlock(&owly_peer_lock);
  owly_peer_queues_finish(&q);
  if(still_stored && glue.up && glue.awdl_rx_wq)
-  queue_delayed_work(glue.awdl_rx_wq,&owly_peer_reorder_work,usecs_to_jiffies(4000u));
+  queue_delayed_work(glue.awdl_rx_wq,&owly_peer_reorder_work,usecs_to_jiffies(2000u));
 }
 static void owly_peer_drain_rx(void)
 { /* Only after up=false, outside command/wiphy locks. */
@@ -919,7 +919,7 @@ static bool owly_peer_data_rx(struct sk_buff *skb)
   consumed=true;}
  spin_unlock(&owly_peer_lock);owly_peer_queues_finish(&q);
  if(arm_reorder && glue.up && glue.awdl_rx_wq)
-  queue_delayed_work(glue.awdl_rx_wq,&owly_peer_reorder_work,usecs_to_jiffies(4000u));
+  queue_delayed_work(glue.awdl_rx_wq,&owly_peer_reorder_work,usecs_to_jiffies(2000u));
  return consumed;
 }
 static bool owly_peer_bar_rx(struct sk_buff *skb)
@@ -1044,7 +1044,7 @@ static void owly_peer_tick(struct ieee80211_channel *ch)
  }
  struct owly_peer_packet_queues q;owly_peer_queues_init(&q);
  if (!owly_peer_reorder_sweep_us || now < owly_peer_reorder_sweep_us ||
-     now - owly_peer_reorder_sweep_us >= 4000u) {
+     now - owly_peer_reorder_sweep_us >= 2000u) {
   owly_peer_reorder_sweep_us = now;
   spin_lock(&owly_peer_lock);
   for(unsigned i=0;i<4;i++)for(unsigned t=0;t<16;t++)if(owly_radio_peers[i].ba_map&(1u<<t))owly_ba_timeout(&owly_radio_peers[i].reorder[t],now,owly_peer_good,&q);

@@ -4001,6 +4001,23 @@ void rtw89_mlme_disconnect(u16 reason)
     mlme_teardown(reason);
 }
 
+void rtw89_mlme_get_rx_channel_status(struct rtw89_mlme_status *status)
+{
+    memset(status, 0, sizeof(*status));
+    status->state = mlme.running ? mlme.state : RTW89_MLME_IDLE;
+    status->awdl_channel_owned = mlme.running && mlme.awdl_chanctx &&
+                                mlme.chanctx_assigned && mlme.chanctx && mlme.chan;
+    if (status->awdl_channel_owned) {
+        status->freq = (u16)mlme.chan->center_freq;
+        status->center_freq = (u16)mlme.chandef.center_freq1;
+        status->width = (u16)mlme_chandef_mhz(&mlme.chandef);
+    } else if (status->state != RTW89_MLME_IDLE) {
+        status->freq = mlme.bss.freq;
+        status->center_freq = (u16)mlme.chandef.center_freq1;
+        status->width = (u16)mlme_chandef_mhz(&mlme.chandef);
+    }
+}
+
 void rtw89_mlme_get_status(struct rtw89_mlme_status *status)
 {
     memset(status, 0, sizeof(*status));

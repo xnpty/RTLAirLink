@@ -479,6 +479,14 @@ void RTLAirLink::nativePost(unsigned int msg, void *data, size_t len)
 
 void RTLAirLink::nativePowerChanged()
 {
+    if (_ns) {
+        /* Clear pre-sleep scan throttling so macOS reconnects immediately
+         * after S3 resume instead of waiting for a stale scan gap. */
+        _ns->scanInProgress = false;
+        _ns->scanBootstrapTried = false;
+        _ns->lastConnectedScan = 0;
+        _ns->scanAskedAt = 0;
+    }
     nativePost(APPLE80211_M_POWER_CHANGED);
 }
 
@@ -1251,6 +1259,7 @@ int RTLAirLink::backIoctlSet(void *ctx, void *interface, void *vif, void *skywal
             req->req_val >= APPLE80211_POWERSAVE_MODE_DISABLED &&
             req->req_val <= APPLE80211_POWERSAVE_MODE_MAX_POWERSAVE) {
             me->_ns->powerSave = (uint32_t)req->req_val;
+            rtw89_glue_set_powersave(me->_ns->powerSave != APPLE80211_POWERSAVE_MODE_DISABLED);
             return 0;
         }
     }
@@ -2125,6 +2134,7 @@ int RTLAirLink::nativeRequest(bool isSet, int number, void *data)
 
         if (isSet) {
             _ns->powerSave = d->powersave_level;
+            rtw89_glue_set_powersave(_ns->powerSave != APPLE80211_POWERSAVE_MODE_DISABLED);
             return kIOReturnSuccess;
         }
         bzero(d, sizeof(*d));

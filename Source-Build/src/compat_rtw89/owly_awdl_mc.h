@@ -28,6 +28,13 @@
 static const uint8_t owly_mc_order[16] = {0, 8, 4, 12, 2, 10, 6, 14,
                                           1, 9, 5, 13, 3, 11, 7, 15};
 
+/* Contiguous two-burst order for active data transfer: 14 of 16 slots
+ * (0..6 and 8..14 -> 0x7F7F), leaving two 65 ms AP check slots (7 and 15,
+ * once every ~524 ms). Cuts channel switches in half (8 -> 4/s) and extends
+ * contiguous AWDL burst duration from 196 ms to 458 ms for QUIC ramp-up. */
+static const uint8_t owly_mc_busy_order[16] = {0, 1, 2, 3, 4, 5, 6, 8,
+                                               9, 10, 11, 12, 13, 14, 7, 15};
+
 /* Choose the slots to spend on the social channel.
  * peer_slots: slots in which the followed peers are on the social channel,
  * 0 when no peer schedule is known (then every slot qualifies).
@@ -35,7 +42,8 @@ static const uint8_t owly_mc_order[16] = {0, 8, 4, 12, 2, 10, 6, 14,
 static inline uint16_t owly_mc_pick_slots(uint16_t peer_slots, unsigned peers,
                                           bool busy)
 {
-    const unsigned cap = busy ? 12u : peers ? 6u : 2u;
+    const unsigned cap = busy ? 14u : peers ? 6u : 2u;
+    const uint8_t *order = busy ? owly_mc_busy_order : owly_mc_order;
     /* Apple needs a channel in slot 0 to use the sequence. Reserve the
      * radio there, then use the remaining budget to overlap peers. */
     uint16_t chosen = 1u;
@@ -43,7 +51,7 @@ static inline uint16_t owly_mc_pick_slots(uint16_t peer_slots, unsigned peers,
     if (!peer_slots)
         peer_slots = 0xffffu;
     for (unsigned i = 1; i < 16u && n < cap; i++) {
-        const unsigned slot = owly_mc_order[i];
+        const unsigned slot = order[i];
         if (peer_slots & (1u << slot)) {
             chosen |= (uint16_t)(1u << slot);
             n++;

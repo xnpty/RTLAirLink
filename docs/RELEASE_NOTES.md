@@ -1,16 +1,29 @@
-# RTLAirLink v0.5.1
+# RTLAirLink v1.0.0
 
 Native AWDL research, design, and implementation by Anh Tài (xnpty) in Owly/RTLAirLink. [Credits and source history](../CREDITS.md)
 
-## What's New in v0.5.1
+## What's New in v1.0.0 (Final RTL8852BE Release)
 
-- **5 GHz Regulatory Compliance for Turkey (`TR`), ETSI/Europe, Japan (`JP`), and Israel (`IL`) ([#1](https://github.com/xnpty/RTLAirLink/issues/1)):**
-  - Automatically marks **channel 144 (`5720 MHz`)** and **U-NII-3 (`5745–5825 MHz`, channels 149–165)** as `IEEE80211_CHAN_DISABLED` when operating in **`TR`** or **`IL`** (and U-NII-3 in **`JP`**, plus ch 144 across ETSI/CEPT domains), removing them from scanning, `APPLE80211_IOC_SUPPORTED_CHANNELS`, association, and AWDL.
-  - Blocks **channel 149 (`5745 MHz`)** for AWDL in **`TR`**, **`JP`**, **`IL`**, and European ETSI/CEPT countries so AWDL strictly uses **channel 44 (`5220 MHz`, full 80 MHz U-NII-1)** and **channel 6 (`2437 MHz`)** — matching Apple's native ETSI AWDL channel policy.
-  - Immediately evacuates standalone/multichannel AWDL off any disallowed channel upon country change and keeps pure single-channel SCC on **channel 44** when connected to a ch 44 router in non-ch149 regions.
-  - Preserves full U-NII-3 (`ch 149`) + `ch 44` support unchanged for FCC/APAC regions (`VN`, `US`, `CA`, `SG`, `KR`, `AU`, etc.).
+- **Zero-Allocation AWDL RX Fast Path & Faster BlockAck Hole Recovery (`iPhone → Mac`):**
+  - Eliminated `40,000+` per-second `kzalloc` / `sta_statistics()` / `kfree` heap allocations on the AWDL receive worker by introducing a zero-allocation `rtw89_mlme_get_rx_channel_status()` snapshot for `owly_awdl_deliver_rx()`.
+  - Added an atomic fast-path guard to `RTLAirLinkFront::owlyFinishDeferredStop()`, removing a redundant mutex acquisition on every IPv6 subframe delivered to `awdl0` (`-33%` hot-path lock traffic).
+  - Tightened RX BlockAck reorder hole recovery (`OWLY_BA_HOLE_US`: `32 ms → 16 ms`, active hole sweep: `4 ms → 2 ms` with zero idle overhead) to halve worst-case QUIC RX stalls.
+- **Routerless P2P & Traffic-Driven Hardware/Firmware Tuning:**
+  - Accumulated AWDL unicast TX traffic into `rtwdev->stats` / `rtwvif->stats` so `rtw89_track_work` activates PCIe RX interrupt mitigation (`rtw89_pci_recalc_int_mit`), firmware throughput offload (`rtw89_fw_h2c_tp_offload`), CFO tracking, and BT coexistence busy signaling during both routerless P2P and SCC AirDrop transfers.
+- **High-Throughput Multichannel AWDL (`owly_mc`):**
+  - Upgraded active-transfer slot selection from interleaved 12-slot (`0x7777`, 8 channel switches/s, 196 ms bursts) to a contiguous two-burst 14-slot schedule (`0x7F7F`, slots `0..6` & `8..14`, checking the AP at slots `7` & `15` every ~524 ms) — cutting channel switches in half (`8 → 4/s`), increasing AWDL airtime (`75% → 87.5%`), and extending contiguous QUIC bursts `2.3×` (`196 ms → 458 ms`).
+  - Selects 5 GHz social channels (`ch 149` / `44`) first when associated to a 5 GHz non-social AP (faster intra-band switching), triggers multichannel immediately on association, and reduces idle repoll wakeups `4×` (`250 ms → 1000 ms`).
+- **Daily-Driver Polish — S3 Wake Reconnect, Idle Power Save, & Cross-Band BT Coex:**
+  - Clears stale pre-sleep scan state on S3 wake (`nativePowerChanged()`) so macOS reconnects immediately, shortens initial rejoin delay (`500 ms → 150 ms`), and probes the last associated channel (`~100 ms`) before falling back to a full scan.
+  - Wires `APPLE80211_IOC_POWERSAVE` to `rtw89` `BSS_CHANGED_PS` (`-rtw89nops` opt-out), saving battery on idle single-VIF station links while automatically keeping LPS disabled whenever AWDL is active.
+  - Switches PTA/antenna to 5 GHz FDD (`BTC_WLINK_V0_5G`) when a 2.4 GHz station visits 5 GHz multichannel AWDL (`ch 149`/`44`), preventing Bluetooth TDD chopping during 5 GHz AirDrop with zero H2C overhead on 5 GHz ↔ 5 GHz switches.
+- **Cold-Boot `wifip2pd` Suspend / Event-Pipe Race Fix (`RTLAirLinkFront` + `RTLAirBridge`):**
+  - Tracks `APPLE80211_IOC_AWDL_OPER_MODE` (`SET 217`: suspend/resume) and `OwlyAirLinkUserClient` event-pipe registration (`OwlyNativeEventReady` / `OwlyNativeEventGeneration`), deferring `enableAWDL()` while `wifip2pd` is suspended during Wi-Fi `Assoc`/`WaitForIP` or still initializing and resyncing `50 ms` after resume — eliminating cold-boot `awdlEnabled=false` wedges (`No route to host` on `awdl0`, `en1` fallback, or Mac → iPhone `missingEndpoint` failures on APs without early 802.11d Country IEs).
 
-## Highlights Carried from v0.5.0
+## Highlights Carried from v0.5.1 & v0.5.0
+
+- **Strict 5 GHz Regulatory Compliance (`TR`, `IL`, `JP`, ETSI/CEPT — [#1](https://github.com/xnpty/RTLAirLink/issues/1)):**
+  - Automatically disables **ch 144 (`5720 MHz`)** and **U-NII-3 (`5745–5825 MHz`, ch 149–165)** in `TR`/`IL` (and U-NII-3 in `JP`, plus ch 144 across ETSI/CEPT), keeps 5 GHz AWDL strictly on **ch 44 (`5220 MHz`, 80 MHz)** in non-ch149 domains, and preserves full `ch 149` + `ch 44` operation in FCC/APAC regions (`VN`, `US`, `CA`, `SG`, `KR`, `AU`, etc.).
 
 - **Native 802.11ax HE-SU AWDL AirDrop (enabled by default at boot):**
   - Upgrades 5 GHz 80 MHz 2×2 AWDL peer TX to **802.11ax HE-SU** (`MCS 0–11`, ramping up to **`1,200.9 Mbps` PHY** / 1024-QAM on RTL8852BE ↔ iPhone 13) with automatic `AC_BE` TXOP burst (`aifs=2 cw=7..63 txop=4096us`) while an HE peer is active and automatic EDCA restoration (`aifs=3 cw=15..1023 txop=0`) on idle.

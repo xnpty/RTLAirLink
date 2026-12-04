@@ -216,6 +216,21 @@ void unregisterClient(OwlyAirLinkUserClient *client)
     if (owned) owned->release(); // Never release under the registry spin lock.
 }
 
+volatile uint64_t eventReadyGeneration = 0;
+
+void publishFrontEventState(IOService *vif, bool ready, uint64_t generation)
+{
+    IOService *provider = vif;
+    for (unsigned depth = 0; provider && depth < 8; depth++, provider = provider->getProvider()) {
+        if (provider->metaCast("RTLAirLinkFront")) {
+            if (generation)
+                provider->setProperty("OwlyNativeEventGeneration", generation, 64);
+            provider->setProperty("OwlyNativeEventReady", ready);
+            break;
+        }
+    }
+}
+
 void closeSessionForNative(IOUserClient *native)
 {
     auto *session = clients.take(native); // Transfers the one registry reference.
@@ -473,6 +488,8 @@ bool OwlyAirLinkUserClient::start(IOService *provider)
 
 void OwlyAirLinkUserClient::teardown()
 {
+    bool wasRegistered = false;
+    IOService *vif = nullptr;
     if (_lifecycleLock) IOLockLock(_lifecycleLock);
     if (_ringLock) {
         const IOInterruptState irq = IOSimpleLockLockDisableInterrupt(_ringLock);
@@ -483,6 +500,9 @@ void OwlyAirLinkUserClient::teardown()
     }
     if (_registeredClient) {
         _registeredClient = false;
+        wasRegistered = true;
+        vif = _vif;
+        if (vif) vif->retain();
         unregisterClient(this);
     }
     /* removeEventSource serializes against its workloop action. Descriptors and
@@ -502,6 +522,14 @@ void OwlyAirLinkUserClient::teardown()
         IOLockUnlock(_referenceLock);
     }
     if (_lifecycleLock) IOLockUnlock(_lifecycleLock);
+    if (wasRegistered && vif) {
+        OwlyAirLinkUserClient *other = nullptr;
+        const bool stillActive = clients.snapshot(&other, 1,
+            [vif](OwlyAirLinkUserClient *c) { return c->matches(vif); }) != 0;
+        if (other) other->release();
+        if (!stillActive) publishFrontEventState(vif, false, 0);
+    }
+    if (vif) vif->release();
 }
 
 void OwlyAirLinkUserClient::closeAdapter()
@@ -626,6 +654,10 @@ IOReturn OwlyAirLinkUserClient::handle(uint32_t selector,
             adopted = true; // one incoming wake-port reference, released at halt/close
         }
         IOLockUnlock(_referenceLock);
+        if (result == OWLY_EVENT_OK && _vif) {
+            const uint64_t gen = __atomic_add_fetch(&eventReadyGeneration, 1ULL, __ATOMIC_RELAXED);
+            publishFrontEventState(_vif, true, gen);
+        }
         IOLog("OwlyEB1: event monitor registration %s rc=%u\n", _interfaceName, static_cast<unsigned>(result));
         OwlyStatus::number("OwlyEB1EventRegisterResult", static_cast<uint64_t>(result));
         return toIOReturn(result);
@@ -649,6 +681,13 @@ IOReturn OwlyAirLinkUserClient::handle(uint32_t selector,
             _referenceValid = false;
         }
         IOLockUnlock(_referenceLock);
+        if (_vif) {
+            OwlyAirLinkUserClient *other = nullptr;
+            const bool stillActive = clients.snapshot(&other, 1,
+                [this](OwlyAirLinkUserClient *c) { return c != this && c->matches(_vif); }) != 0;
+            if (other) other->release();
+            if (!stillActive) publishFrontEventState(_vif, false, 0);
+        }
         return kIOReturnSuccess;
     }
     return kIOReturnUnsupported;

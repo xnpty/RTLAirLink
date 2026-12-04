@@ -7,6 +7,9 @@
  */
 #include "rtw89_net80211.h"
 #include "rtw89_glue.h"
+#if defined(RTW89_MACOS)
+#include <pexpert/pexpert.h>
+#endif
 #if defined(RTW89_MACOS) && defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
 #include "owly_awdl_frame.h"
 #include "owly_unicast_observe.h"
@@ -320,12 +323,15 @@ static struct {
         bool proven;                    /* has been connected with these */
         u8 ssid[IEEE80211_MAX_SSID_LEN];
         u8 ssid_len;
+        u16 last_freq;                  /* last associated channel for fast rejoin */
         bool have_pmk;
         u8 pmk[32];
         u8 password[RTW89_GLUE_MAX_PASSWORD];  /* for SAE (WPA3-Personal) */
         u8 password_len;
     } want;
     u8 asked_bssid[ETH_ALEN];           /* macOS's choice, when a better one was joined */
+    bool powersave;                     /* macOS APPLE80211_IOC_POWERSAVE requested */
+    bool powersave_off;                 /* boot-arg -rtw89nops */
     bool rejoin_off;                    /* rtw89_glue_set_rejoin(false) */
     bool rejoining;                     /* trying to get back */
     bool rejoin_scanned;                /* this attempt has had its scan */
@@ -1066,6 +1072,12 @@ int rtw89_glue_probe(const struct rtw89_glue_platform *platform,
 #endif
     INIT_DELAYED_WORK(&glue.rejoin_work, glue_rejoin_work);
     glue.rejoin_wq = alloc_ordered_workqueue("rtw89_rejoin", 0);
+#if defined(RTW89_MACOS)
+    {
+        char flag[8];
+        glue.powersave_off = PE_parse_boot_argn("-rtw89nops", flag, sizeof(flag));
+    }
+#endif
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
     glue.awdl_rx_wq=alloc_ordered_workqueue("owly_awdl_rx",0);
 #endif
@@ -1892,7 +1904,7 @@ static void owly_awdl_deliver_rx(struct sk_buff *skb)
             .ipv6 = owly_abi6_ipv6_to_platform,
         };
         struct owly_abi6_rx_result result;
-        rtw89_mlme_get_status(&st);
+        rtw89_mlme_get_rx_channel_status(&st);
 #ifdef OWLY_MC_BUILT
         /* Visiting a social channel for multichannel AWDL: judge the frame
          * against the social channel (and its 80 MHz center on ch 44/149),
@@ -2103,7 +2115,7 @@ static void glue_rx(void *ctx, struct ieee80211_sta *sta, struct sk_buff *skb)
             .ipv6 = owly_abi6_ipv6_to_platform,
         };
         struct owly_abi6_rx_result result;
-        rtw89_mlme_get_status(&st);
+        rtw89_mlme_get_rx_channel_status(&st);
 #ifdef OWLY_MC_BUILT
         /* Visiting a social channel for multichannel AWDL: judge the frame
          * against the social channel (and its 80 MHz center on ch 44/149),
@@ -2507,7 +2519,26 @@ void rtw89_glue_test_beacon_loss(void)
 }
 
 /* How long to wait before each attempt to get the network back, in ms. */
-static const unsigned int glue_rejoin_delay[] = { 500, 1000, 2000, 4000, 8000, 15000, 30000, 60000 };
+static const unsigned int glue_rejoin_delay[] = { 150, 500, 1000, 2000, 4000, 8000, 15000, 30000, 60000 };
+
+static void glue_apply_powersave_locked(void)
+{
+    struct ieee80211_hw *hw;
+    struct rtw89_m80211_local *local;
+    bool want_ps;
+
+    if (!glue.up || !glue.vif)
+        return;
+    hw = glue_hw();
+    lockdep_assert_wiphy(hw->wiphy);
+    local = hw_to_local(hw);
+    want_ps = glue.powersave && !glue.powersave_off && glue.vif->cfg.assoc;
+    if (glue.vif->cfg.ps == want_ps)
+        return;
+    glue.vif->cfg.ps = want_ps;
+    if (local->ops->vif_cfg_changed)
+        local->ops->vif_cfg_changed(hw, glue.vif, BSS_CHANGED_PS);
+}
 
 static void glue_rejoin_queue(unsigned long delay)
 {
@@ -2615,17 +2646,23 @@ static void glue_link_notify(void)
                 IOLog("[rtw89] connected again after %u attempt(s)\n", glue.rejoin_tries);
             }
             glue.want.proven = true;
+            if (st.freq)
+                glue.want.last_freq = st.freq;
         }
         glue.rejoining = false;
         glue.rejoin_tries = 0;
+        glue_apply_powersave_locked();
     } else if (st.state == RTW89_MLME_IDLE && glue.up && glue.want.valid && glue.want.proven &&
                !glue.rejoin_off) {
+        glue_apply_powersave_locked();
         if (!glue.rejoining)
             IOLog("[rtw89] connection lost (%d): will join \"%.*s\" again\n", st.last_error,
                   glue.want.ssid_len, glue.want.ssid);
         glue.rejoining = true;
         glue.rejoin_scanned = false;
         glue_rejoin_schedule();
+    } else if (st.state == RTW89_MLME_IDLE) {
+        glue_apply_powersave_locked();
     }
 
     if (glue.plat.link_changed)
@@ -2642,6 +2679,10 @@ static void glue_link_notify(void)
         owly_radio_maybe_attach();
     else if (st.state == RTW89_MLME_IDLE && glue.up)
         wiphy_work_queue(glue_hw()->wiphy, &owly_radio_work);
+#endif
+#ifdef OWLY_MC_BUILT
+    if (st.state == RTW89_MLME_CONNECTED)
+        owly_mc_kick();
 #endif
 #if defined(RTW89_AWDL_CORE04F_ONE_SHOT) && RTW89_AWDL_CORE04F_ONE_SHOT
     if (st.state == RTW89_MLME_CONNECTED)
@@ -3652,20 +3693,30 @@ static void owly_mc_work_run(struct wiphy *wiphy, struct wiphy_work *work)
         owly_mc_stop();
         if (was)
             owly_sync_recheck();
-        wiphy_delayed_work_queue(wiphy, &owly_mc_work, msecs_to_jiffies(250));
+        wiphy_delayed_work_queue(wiphy, &owly_mc_work, msecs_to_jiffies(1000));
         return;
     }
     if (!owly_mc.enabled) {
         struct rtw89_mlme_status st;
         rtw89_mlme_get_status(&st);
         owly_mc.enabled = true;
-        if (!owly_mc.channel)
-            owly_mc.channel = st.freq == 5745 ? 149 : st.freq == 5220 ? 44 : 6;
+        if (!owly_mc.channel) {
+            if (st.freq == 5745)
+                owly_mc.channel = 149;
+            else if (st.freq == 5220)
+                owly_mc.channel = 44;
+            else if (st.freq >= 5000 && owly_mc_channel_ok(149))
+                owly_mc.channel = 149;
+            else if (st.freq >= 5000 && owly_mc_channel_ok(44))
+                owly_mc.channel = 44;
+            else
+                owly_mc.channel = 6;
+        }
         owly_mc.home = owly_mc_freq(owly_mc.channel) == st.freq;
         owly_mc.root_us = glue_now_us(); /* 10 s to hear a root here first */
         IOLog("OWLY multichannel: on, AP on %u MHz, AWDL visits ch %u\n",
               (unsigned)st.freq, (unsigned)owly_mc.channel);
-        owly_sync_recheck(); /* the bound channel is now ch 6 */
+        owly_sync_recheck(); /* the bound channel is now chosen social ch */
     }
     owly_mc_log_peers();
     if (glue.scanning) {
@@ -5671,6 +5722,14 @@ static void glue_rejoin_work(struct work_struct *work)
         }
     } else if (!glue.rejoin_scanned) {
         glue.rejoin_scanned = true;
+        /* Fast first-attempt directed probe on the AP's last channel (~100 ms)
+         * before falling back to a full multi-band sweep on subsequent tries. */
+        if (glue.rejoin_tries == 0 && glue.want.last_freq) {
+            u16 freq = glue.want.last_freq;
+
+            if (!glue_scan_locked(glue.want.ssid, glue.want.ssid_len, &freq, 1))
+                goto out;
+        }
         if (!glue_scan_locked(NULL, 0, NULL, 0))
             goto out;
         /* no scan to be had: try with what was heard before */
@@ -5718,6 +5777,23 @@ void rtw89_glue_set_rejoin(bool on)
         glue.rejoining = false;
         cancel_delayed_work(&glue.rejoin_work);
     }
+}
+
+void rtw89_glue_set_powersave(bool on)
+{
+    struct ieee80211_hw *hw;
+
+    if (!glue.active || !glue.probed)
+        return;
+    mutex_lock(&glue.cmd_lock);
+    glue.powersave = on;
+    if (glue.up && glue.vif) {
+        hw = glue_hw();
+        wiphy_lock(hw->wiphy);
+        glue_apply_powersave_locked();
+        wiphy_unlock(hw->wiphy);
+    }
+    mutex_unlock(&glue.cmd_lock);
 }
 
 void rtw89_glue_link(struct rtw89_glue_link *link)
