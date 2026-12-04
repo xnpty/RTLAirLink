@@ -293,6 +293,66 @@ bool rtw89_cfg80211_link_beacon_reset(struct wiphy *wiphy)
 }
 /* OWLY_WORLD_BEACON_END */
 
+static bool rtw89_cfg80211_alpha2_in(const char c[2], const char *const *list, size_t count)
+{
+    size_t i;
+    for (i = 0; i < count; i++)
+        if (c[0] == list[i][0] && c[1] == list[i][1])
+            return true;
+    return false;
+}
+
+/* Countries where 5 GHz U-NII-3 (5745-5825 MHz, ch 149-165) is prohibited
+ * for Wi-Fi in wireless-regdb (BTK/TR, TELEC/JP, MOC/IL). */
+static bool rtw89_cfg80211_unii3_prohibited(const char c[2])
+{
+    static const char *const list[] = { "IL", "JP", "TR" };
+    return rtw89_cfg80211_alpha2_in(c, list, ARRAY_SIZE(list));
+}
+
+/* Countries where 5470-5725 MHz cuts off at 5725 MHz (ch 144 / 5720 MHz not
+ * permitted) and U-NII-3 is either prohibited or SRD-only (<= 25 mW), so
+ * Apple AWDL operates on ch 44 (5220 MHz) and ch 6 (2437 MHz) rather than
+ * ch 149 (5745 MHz). */
+static bool rtw89_cfg80211_etsi_no_ch144(const char c[2])
+{
+    static const char *const list[] = {
+        "AL", "AT", "BA", "BE", "BG", "BY", "CH", "CY", "CZ", "DE",
+        "DK", "EE", "ES", "FI", "FR", "GB", "GR", "HR", "HU", "IE",
+        "IL", "IS", "IT", "LI", "LT", "LU", "LV", "ME", "MK", "MT",
+        "NL", "NO", "PL", "PT", "RO", "RS", "RU", "SE", "SI", "SK",
+        "TR", "UA",
+    };
+    return rtw89_cfg80211_alpha2_in(c, list, ARRAY_SIZE(list));
+}
+
+static void rtw89_cfg80211_apply_5ghz_regdom_locked(struct wiphy *wiphy, const char alpha2[2])
+{
+    struct ieee80211_supported_band *sband = wiphy->bands[NL80211_BAND_5GHZ];
+    bool no_unii3 = rtw89_cfg80211_unii3_prohibited(alpha2);
+    bool no_ch144 = rtw89_cfg80211_etsi_no_ch144(alpha2);
+    int i;
+
+    if (!sband)
+        return;
+    for (i = 0; i < sband->n_channels; i++) {
+        struct ieee80211_channel *chan = &sband->channels[i];
+        u32 freq = chan->center_freq;
+        u32 flags;
+
+        if (freq > 5825 ||
+            (no_unii3 && freq >= 5745 && freq <= 5825) ||
+            (no_ch144 && freq == 5720)) {
+            flags = IEEE80211_CHAN_DISABLED;
+        } else {
+            flags = IEEE80211_CHAN_NO_IR;
+            if (freq >= 5260 && freq <= 5720)
+                flags |= IEEE80211_CHAN_RADAR;
+        }
+        chan->flags = chan->orig_flags | flags;
+    }
+}
+
 bool rtw89_cfg80211_awdl_5g_ok(struct wiphy *wiphy, u32 freq)
 {
     const char *c;
@@ -301,17 +361,20 @@ bool rtw89_cfg80211_awdl_5g_ok(struct wiphy *wiphy, u32 freq)
     c = wiphy_to_rdev(wiphy)->reg_request.alpha2;
     if (c[0] < 'A' || c[0] > 'Z' || c[1] < 'A' || c[1] > 'Z')
         return false; /* "00": the world domain */
-    /* 5745 (UNII-3) is not open in these. */
-    if (freq == 5745 && ((c[0] == 'J' && c[1] == 'P') || (c[0] == 'I' && c[1] == 'L')))
+    /* 5745 (U-NII-3 / ch 149) is prohibited or SRD-restricted here; use ch 44 (5220). */
+    if (freq == 5745 &&
+        (rtw89_cfg80211_unii3_prohibited(c) || rtw89_cfg80211_etsi_no_ch144(c)))
         return false;
     return true;
 }
 
 /*
- * There is no regulatory database here. A driver hint is echoed back through
+ * There is no full wireless-regdb here. A driver hint is echoed back through
  * wiphy->reg_notifier, as the Linux core does once it has accepted the hint;
- * the driver then applies its own per-country TX power tables. The notifier
- * takes the wiphy mutex itself, so it must run from a work item.
+ * we first apply per-country 5 GHz channel prohibitions (e.g. TR/JP/IL/ETSI)
+ * and reset 6 GHz to listen-only so the driver then applies its own TX power
+ * tables and U-NII-4/6 GHz policies. The notifier takes the wiphy mutex
+ * itself, so it must run from a work item.
  */
 static void rtw89_cfg80211_reg_work(struct work_struct *work)
 {
@@ -320,6 +383,8 @@ static void rtw89_cfg80211_reg_work(struct work_struct *work)
     struct ieee80211_supported_band *sband = rdev->wiphy.bands[NL80211_BAND_6GHZ];
     int i;
 
+    wiphy_lock(&rdev->wiphy);
+    rtw89_cfg80211_apply_5ghz_regdom_locked(&rdev->wiphy, rdev->reg_request.alpha2);
     /*
      * The Linux core recomputes every channel's flags from the database on a
      * change of country; rtw89's notifier then takes 6 GHz away where its
@@ -327,11 +392,10 @@ static void rtw89_cfg80211_reg_work(struct work_struct *work)
      * once off, never came back. Back to listen-only, then the notifier.
      */
     if (sband) {
-        wiphy_lock(&rdev->wiphy);
         for (i = 0; i < sband->n_channels; i++)
             sband->channels[i].flags = sband->channels[i].orig_flags | IEEE80211_CHAN_NO_IR;
-        wiphy_unlock(&rdev->wiphy);
     }
+    wiphy_unlock(&rdev->wiphy);
     if (rdev->wiphy.reg_notifier)
         rdev->wiphy.reg_notifier(&rdev->wiphy, &rdev->reg_request);
 }
@@ -475,6 +539,7 @@ static void rtw89_cfg80211_request(struct rtw89_cfg80211_rdev *rdev, char a0, ch
     req->alpha2[2] = '\0';
     req->initiator = initiator;
     req->dfs_region = NL80211_DFS_UNSET;
+    rtw89_cfg80211_apply_5ghz_regdom_locked(&rdev->wiphy, req->alpha2);
     queue_work(rdev->wq, &rdev->reg_work);
 }
 

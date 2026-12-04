@@ -464,6 +464,19 @@ static struct ieee80211_supported_band st_band = {
     .channels = st_channels,
     .n_channels = ARRAY_SIZE(st_channels),
 };
+static struct ieee80211_channel st_channels_5g[] = {
+    { .band = NL80211_BAND_5GHZ, .center_freq = 5220, .hw_value = 44 },
+    { .band = NL80211_BAND_5GHZ, .center_freq = 5700, .hw_value = 140 },
+    { .band = NL80211_BAND_5GHZ, .center_freq = 5720, .hw_value = 144 },
+    { .band = NL80211_BAND_5GHZ, .center_freq = 5745, .hw_value = 149 },
+    { .band = NL80211_BAND_5GHZ, .center_freq = 5825, .hw_value = 165 },
+    { .band = NL80211_BAND_5GHZ, .center_freq = 5845, .hw_value = 169 },
+};
+static struct ieee80211_supported_band st_band_5g = {
+    .band = NL80211_BAND_5GHZ,
+    .channels = st_channels_5g,
+    .n_channels = ARRAY_SIZE(st_channels_5g),
+};
 
 static void test_stack(void)
 {
@@ -502,11 +515,15 @@ static void test_stack(void)
     hw->vif_data_size = 40;
     hw->sta_data_size = 56;
     wiphy->bands[NL80211_BAND_2GHZ] = &st_band;
+    wiphy->bands[NL80211_BAND_5GHZ] = &st_band_5g;
     wiphy->reg_notifier = st_reg_notifier;
     CHECK(ieee80211_register_hw(hw) == 0);
     CHECK(hw->conf.chandef.chan == &st_channels[0]);
     /* registration reports the world domain before it returns */
     CHECK(st.reg_calls == 1 && !strcmp(st.alpha2, "00"));
+    CHECK(!rtw89_cfg80211_awdl_5g_ok(wiphy, 5220) && !rtw89_cfg80211_awdl_5g_ok(wiphy, 5745));
+    CHECK((st_channels_5g[0].flags & (IEEE80211_CHAN_DISABLED | IEEE80211_CHAN_NO_IR)) == IEEE80211_CHAN_NO_IR);
+    CHECK((st_channels_5g[5].flags & IEEE80211_CHAN_DISABLED) != 0);
 
     /* wiphy works run in FIFO order with the mutex held; cancel removes one */
     for (i = 0; i < 3; i++) {
@@ -554,6 +571,43 @@ static void test_stack(void)
     CHECK(regulatory_hint(wiphy, "DE") == 0);
     wait_for(&st.reg_calls, 2);
     CHECK(st.reg_calls == 2 && !strcmp(st.alpha2, "DE"));
+    /* DE (ETSI): ch 44 allowed for AWDL, ch 144 disabled, ch 149 blocked for AWDL */
+    CHECK(rtw89_cfg80211_awdl_5g_ok(wiphy, 5220) && !rtw89_cfg80211_awdl_5g_ok(wiphy, 5745));
+    CHECK((st_channels_5g[2].flags & IEEE80211_CHAN_DISABLED) != 0);
+
+    /* TR (Turkey, BTK/ETSI): ch 44/140 allowed, ch 144 & U-NII-3 (149-165) disabled */
+    wiphy_lock(wiphy);
+    rtw89_cfg80211_set_country(wiphy, "TR");
+    wiphy_unlock(wiphy);
+    wait_for(&st.reg_calls, 3);
+    CHECK(st.reg_calls == 3 && !strcmp(st.alpha2, "TR"));
+    CHECK(rtw89_cfg80211_awdl_5g_ok(wiphy, 5220) && !rtw89_cfg80211_awdl_5g_ok(wiphy, 5745));
+    CHECK(!(st_channels_5g[0].flags & IEEE80211_CHAN_DISABLED));
+    CHECK(!(st_channels_5g[1].flags & IEEE80211_CHAN_DISABLED) && (st_channels_5g[1].flags & IEEE80211_CHAN_RADAR));
+    CHECK((st_channels_5g[2].flags & IEEE80211_CHAN_DISABLED) != 0);
+    CHECK((st_channels_5g[3].flags & IEEE80211_CHAN_DISABLED) != 0);
+    CHECK((st_channels_5g[4].flags & IEEE80211_CHAN_DISABLED) != 0);
+
+    /* JP (Japan): ch 144 DFS allowed, U-NII-3 (149-165) disabled */
+    wiphy_lock(wiphy);
+    rtw89_cfg80211_set_country(wiphy, "JP");
+    wiphy_unlock(wiphy);
+    wait_for(&st.reg_calls, 4);
+    CHECK(st.reg_calls == 4 && !strcmp(st.alpha2, "JP"));
+    CHECK(rtw89_cfg80211_awdl_5g_ok(wiphy, 5220) && !rtw89_cfg80211_awdl_5g_ok(wiphy, 5745));
+    CHECK(!(st_channels_5g[2].flags & IEEE80211_CHAN_DISABLED) && (st_channels_5g[2].flags & IEEE80211_CHAN_RADAR));
+    CHECK((st_channels_5g[3].flags & IEEE80211_CHAN_DISABLED) != 0);
+
+    /* VN (Vietnam): U-NII-3 (149-165) and ch 144 re-enabled, both AWDL 5 GHz channels ok */
+    wiphy_lock(wiphy);
+    rtw89_cfg80211_set_country(wiphy, "VN");
+    wiphy_unlock(wiphy);
+    wait_for(&st.reg_calls, 5);
+    CHECK(st.reg_calls == 5 && !strcmp(st.alpha2, "VN"));
+    CHECK(rtw89_cfg80211_awdl_5g_ok(wiphy, 5220) && rtw89_cfg80211_awdl_5g_ok(wiphy, 5745));
+    CHECK(!(st_channels_5g[2].flags & IEEE80211_CHAN_DISABLED));
+    CHECK(!(st_channels_5g[3].flags & IEEE80211_CHAN_DISABLED));
+    CHECK(!(st_channels_5g[4].flags & IEEE80211_CHAN_DISABLED));
 
     /* interfaces and stations */
     vif = rtw89_m80211_vif_alloc(hw, NL80211_IFTYPE_STATION, own);

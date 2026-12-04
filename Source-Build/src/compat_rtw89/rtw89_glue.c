@@ -3174,17 +3174,24 @@ static void owly_radio_maybe_attach(void)
         if (heard || !owly_idle_heard_us)
             owly_idle_heard_us = now;
         const uint8_t cur_ch = idle.freq == 5745 ? 149 : idle.freq == 5220 ? 44 : 6;
+        struct ieee80211_channel *cur_chan = ieee80211_get_channel(hw->wiphy, idle.freq);
+        const bool cur_ok = cur_chan &&
+            !(cur_chan->flags & (IEEE80211_CHAN_DISABLED | IEEE80211_CHAN_RADAR)) &&
+            (!(cur_chan->flags & IEEE80211_CHAN_NO_IR) ||
+             rtw89_cfg80211_awdl_5g_ok(hw->wiphy, idle.freq));
         uint8_t want_ch = cur_ch;
-        /* Upgrade ch 6 discovery -> 5 GHz (ch 149/44) quickly before unicast
-         * traffic begins, but never switch channels while data is actively
-         * flowing (switching wipes s->peers, increments generation, and drops
-         * active QUIC/TCP connections with EHOSTUNREACH). */
-        if (follow && follow != cur_ch && !busy)
+        /* Evacuate immediately if a country transition disallowed the held channel;
+         * otherwise upgrade ch 6 discovery -> 5 GHz (ch 149/44) quickly before unicast
+         * traffic begins, without switching while data is actively flowing. */
+        if (!cur_ok)
+            want_ch = rtw89_cfg80211_awdl_5g_ok(hw->wiphy, 5220) ? 44 : 6;
+        else if (follow && follow != cur_ch && !busy)
             want_ch = follow;
         else if (!heard && !busy && cur_ch != 6 &&
                  now >= owly_idle_heard_us && now - owly_idle_heard_us >= 10000000u)
             want_ch = 6;
-        const uint64_t min_gap = (cur_ch == 6 && want_ch != 6) ? 250000u : 5000000u;
+        const uint64_t min_gap = !cur_ok ? 0u :
+            (cur_ch == 6 && want_ch != 6) ? 250000u : 5000000u;
         if (want_ch != cur_ch &&
             (!owly_idle_move_us || now < owly_idle_move_us || now - owly_idle_move_us >= min_gap)) {
             const unsigned freq = want_ch == 149 ? 5745 : want_ch == 44 ? 5220 : 2437;
@@ -3458,11 +3465,11 @@ static bool owly_mc_should_run(void)
     rtw89_mlme_get_status(&st);
     if (st.state != RTW89_MLME_CONNECTED || st.awdl_channel_owned)
         return false;
-    /* When the station is already associated on primary AWDL social channel
-     * 149 (5745 MHz) or 6 (2437 MHz), keep pure single-channel SCC instead of
-     * wandering off-channel: off-channel visits disrupt AP traffic and cause
-     * 149 <-> 6 ping-pong generation resets that tear down peers/QUIC. */
-    if (st.freq == 5745 || st.freq == 2437)
+    /* When the station is already associated on the region's primary AWDL
+     * social channel (149/6, or ch 44 in regions where ch 149 is disallowed),
+     * keep pure single-channel SCC instead of wandering off-channel. */
+    if (st.freq == 5745 || st.freq == 2437 ||
+        (st.freq == 5220 && !rtw89_cfg80211_awdl_5g_ok(glue_hw()->wiphy, 5745)))
         return false;
     social = ieee80211_get_channel(glue_hw()->wiphy, 2437);
     return social && !(social->flags & (IEEE80211_CHAN_DISABLED |
@@ -3696,12 +3703,16 @@ static void owly_mc_work_run(struct wiphy *wiphy, struct wiphy_work *work)
      * only after 10 s without hearing a root on the chosen channel. */
     if (heard)
         owly_mc.root_us = now;
+    const bool cur_mc_ok = owly_mc_channel_ok(owly_mc.channel);
     uint8_t want_ch = owly_mc.channel;
-    if (follow && follow != owly_mc.channel && !busy)
+    if (!cur_mc_ok)
+        want_ch = owly_mc_channel_ok(44) ? 44 : 6;
+    else if (follow && follow != owly_mc.channel && !busy)
         want_ch = follow;
     else if (!heard && !busy && owly_mc.channel != 6 && now - owly_mc.root_us > 10000000u)
         want_ch = 6;
-    const uint64_t mc_min_gap = (owly_mc.channel == 6 && want_ch != 6) ? 500000u : 5000000u;
+    const uint64_t mc_min_gap = !cur_mc_ok ? 0u :
+        (owly_mc.channel == 6 && want_ch != 6) ? 500000u : 5000000u;
     if (want_ch != owly_mc.channel && owly_mc_channel_ok(want_ch) &&
         (!owly_mc.moved_us || now < owly_mc.moved_us || now - owly_mc.moved_us >= mc_min_gap)) {
         IOLog("OWLY multichannel: ch %u -> ch %u (%s)\n", (unsigned)owly_mc.channel,

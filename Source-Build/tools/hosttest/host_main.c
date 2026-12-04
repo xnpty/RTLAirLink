@@ -2340,6 +2340,21 @@ static int test_wide(void)
     for (i = 0; i < n; i++)
         six += channels[i].freq >= 5925;
     EXPECT(six == 0);
+    /* TR (Turkey, BTK/ETSI): ch 144 (5720 MHz) and U-NII-3 (5745-5825 MHz)
+     * must be excluded while U-NII-1 (ch 44) and DFS (ch 140) remain */
+    rtw89_glue_set_country("TR");
+    usleep(300 * 1000);
+    n = rtw89_glue_channels(channels, 128);
+    {
+        int has44 = 0, has140 = 0, forbidden_tr = 0;
+        for (i = 0; i < n; i++) {
+            if (channels[i].freq == 5220) has44 = 1;
+            if (channels[i].freq == 5700) has140 = 1;
+            if (channels[i].freq >= 5720 && channels[i].freq <= 5885)
+                forbidden_tr++;
+        }
+        EXPECT(has44 == 1 && has140 == 1 && forbidden_tr == 0);
+    }
     six = 0;
     rtw89_glue_set_country("us");
     usleep(300 * 1000);                     /* the regulatory work */
