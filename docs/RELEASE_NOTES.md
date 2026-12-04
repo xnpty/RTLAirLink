@@ -1,8 +1,16 @@
-# RTLAirLink v0.5.0
+# RTLAirLink v0.5.1
 
 Native AWDL research, design, and implementation by Anh Tài (xnpty) in Owly/RTLAirLink. [Credits and source history](../CREDITS.md)
 
-## What's New
+## What's New in v0.5.1
+
+- **5 GHz Regulatory Compliance for Turkey (`TR`), ETSI/Europe, Japan (`JP`), and Israel (`IL`) ([#1](https://github.com/xnpty/RTLAirLink/issues/1)):**
+  - Automatically marks **channel 144 (`5720 MHz`)** and **U-NII-3 (`5745–5825 MHz`, channels 149–165)** as `IEEE80211_CHAN_DISABLED` when operating in **`TR`** or **`IL`** (and U-NII-3 in **`JP`**, plus ch 144 across ETSI/CEPT domains), removing them from scanning, `APPLE80211_IOC_SUPPORTED_CHANNELS`, association, and AWDL.
+  - Blocks **channel 149 (`5745 MHz`)** for AWDL in **`TR`**, **`JP`**, **`IL`**, and European ETSI/CEPT countries so AWDL strictly uses **channel 44 (`5220 MHz`, full 80 MHz U-NII-1)** and **channel 6 (`2437 MHz`)** — matching Apple's native ETSI AWDL channel policy.
+  - Immediately evacuates standalone/multichannel AWDL off any disallowed channel upon country change and keeps pure single-channel SCC on **channel 44** when connected to a ch 44 router in non-ch149 regions.
+  - Preserves full U-NII-3 (`ch 149`) + `ch 44` support unchanged for FCC/APAC regions (`VN`, `US`, `CA`, `SG`, `KR`, `AU`, etc.).
+
+## Highlights Carried from v0.5.0
 
 - **Native 802.11ax HE-SU AWDL AirDrop (enabled by default at boot):**
   - Upgrades 5 GHz 80 MHz 2×2 AWDL peer TX to **802.11ax HE-SU** (`MCS 0–11`, ramping up to **`1,200.9 Mbps` PHY** / 1024-QAM on RTL8852BE ↔ iPhone 13) with automatic `AC_BE` TXOP burst (`aifs=2 cw=7..63 txop=4096us`) while an HE peer is active and automatic EDCA restoration (`aifs=3 cw=15..1023 txop=0`) on idle.

@@ -1,5 +1,12 @@
 # RTLAirLink modifications
 
+## 2026-12-04 (v0.5.1)
+
+- **Strict 5 GHz regulatory compliance for Turkey (`TR`), ETSI/Europe, Japan (`JP`), and Israel (`IL`) (Issue #1):**
+  - Dynamically disables **channel 144 (`5720 MHz`)** and **U-NII-3 (`5745–5825 MHz`, ch 149–165)** in `TR` and `IL` (and U-NII-3 in `JP`, plus ch 144 across ETSI/CEPT domains) synchronously on every country transition (`airportd`, AP 802.11d Country IE, or card EEPROM), so restricted channels are excluded from scanning, supported-channel lists, association, and AWDL.
+  - Restricts 5 GHz AWDL off **channel 149 (`5745 MHz`)** in `TR`, `JP`, `IL`, and ETSI/CEPT regions so AWDL strictly operates on **channel 44 (`5220 MHz`, 80 MHz U-NII-1)** and **channel 6 (`2437 MHz`)**, matching Apple's native ETSI AWDL behavior.
+  - Immediately evacuates standalone/multichannel AWDL off a disallowed channel on country switches and preserves pure single-channel SCC on **channel 44** when associated to a ch 44 AP in regions where ch 149 is disallowed.
+
 ## 2026-12-03 (v0.5.0)
 
 - **Native 802.11ax HE-SU AWDL TX (`up to 65.4 MB/s e2e / 76.2 MB/s wire`):** Enabled 802.11ax HE-SU (`MCS 0–11`, up to `1,200.9 Mbps` PHY on 5 GHz 80 MHz 2×2) by default at boot for AWDL peers, with automatic `AC_BE` TXOP burst (`aifs=2 cw=7..63 txop=4096us`) while an HE peer is active and clean EDCA restoration on idle.

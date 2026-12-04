@@ -1,4 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #pragma once
 
-#define RTLAIRLINK_VERSION "0.5.0"
+#define RTLAIRLINK_VERSION "0.5.1"

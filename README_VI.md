@@ -10,7 +10,7 @@
 
 ---
 
-## Hiệu năng thực tế (v0.5.0)
+## Hiệu năng thực tế (v0.5.1)
 
 Đo trực tiếp trên phần cứng thật (**Realtek RTL8852BE ↔ iPhone 13**, macOS Tahoe 26, file ~269 MB qua `awdl0`):
 
@@ -22,7 +22,7 @@
 | **AirDrop iPhone → Mac (Có & không router)** | **`44.6 – 61.1 MB/s`** thực tế (`49.9 – 70.6 MB/s` wire) | **`0` `Ierrs`** · `0` out-of-order · có và không router nhanh như nhau |
 | **iPhone Mirroring** | **Mượt 60 fps** | Auto-RTG tự khóa đủ `16/16` slot AWDL (`0xffff`) qua `rtlairlink-rtgd` |
 
-## Điểm nổi bật trên RTLAirLink v0.5.0
+## Điểm nổi bật trên RTLAirLink v0.5.1
 
 - **AWDL Wi-Fi 6 (802.11ax HE-SU) bật sẵn ngay từ lúc boot:** Khởi động trực tiếp vào chế độ 5 GHz 80 MHz 2×2 HE-SU (`MCS 0–11`, lên tới `1,200.9 Mbps` PHY), tự bật `AC_BE` 4 ms TXOP burst (`HE EDCA`) khi truyền file và tự trả về mặc định khi rảnh — không cần gõ thêm bất kỳ lệnh nào.
 - **Tự động fallback thông minh HE (Wi-Fi 6) → VHT80 (Wi-Fi 5 / AC) theo từng thiết bị:** Tự động xác thực máy Apple có Wi-Fi 6 (`HE-SU verified`, `0` overhead ở đường truyền chính), đồng thời tự chuyển mượt sang `VHT80 802.11ac` (`866.7 Mbps`) cho các máy Apple đời cũ chỉ có Wi-Fi 5 — độc lập theo từng peer, không ảnh hưởng máy Wi-Fi 6 chạy song song và miễn nhiễm với nhiễu nhảy kênh ngắn hay sóng yếu.
@@ -32,23 +32,23 @@
 
 ---
 
-## Cài đặt v0.5.0 (Tất-cả-trong-một)
+## Cài đặt v0.5.1 (Tất-cả-trong-một)
 
 ### Cài nhanh bằng 1 lệnh Terminal (khuyên dùng)
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.0/install-rtlairlink.sh | bash
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/install-rtlairlink.sh | bash
 ~~~
 
 Cài kèm luôn bộ kext Bluetooth Realtek USB đã đóng gói sẵn (`BlueToolFixup.kext` + `RealtekBluetoothFirmware.kext` + `-btlfxallowanyaddr` + khóa NVRAM Bluetooth):
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.0/install-rtlairlink.sh | bash -s -- --with-bluetooth
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/install-rtlairlink.sh | bash -s -- --with-bluetooth
 ~~~
 
 ### Cài offline / bằng file ZIP
 
-1. Tải và giải nén [RTLAirLink-v0.5.0-x86_64.zip](https://github.com/xnpty/RTLAirLink/releases/download/v0.5.0/RTLAirLink-v0.5.0-x86_64.zip).
+1. Tải và giải nén [RTLAirLink-v0.5.1-x86_64.zip](https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/RTLAirLink-v0.5.1-x86_64.zip).
 2. Mở `Install-RTLAirLink.command`, kiểm tra đúng phân vùng EFI trong bản xem trước rồi gõ `y` để sao lưu và cài.
 3. Khởi động lại macOS.
 
@@ -83,7 +83,7 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.0/install-
 
 - **Chạy thử xem trước (không ghi EFI):**
   ~~~bash
-  curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.0/install-rtlairlink.sh | bash -s -- --efi /Volumes/EFI --dry-run
+  curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/install-rtlairlink.sh | bash -s -- --efi /Volumes/EFI --dry-run
   ~~~
 - **Kiểm tra kext đã nạp sau khi khởi động lại:**
   ~~~bash

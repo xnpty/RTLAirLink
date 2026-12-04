@@ -1,6 +1,6 @@
 # Dependencies
 
-Starting with **v0.4.0** (and continued in **v0.5.0**), `RTLAirLink-v0.5.0-x86_64.zip` bundles all required Tahoe-verified kexts and `ocvalidate` directly so installation works in one step and completely offline:
+Starting with **v0.4.0** (and continued in **v0.5.1**), `RTLAirLink-v0.5.1-x86_64.zip` bundles all required Tahoe-verified kexts and `ocvalidate` directly so installation works in one step and completely offline:
 
 - `Kexts/Lilu.kext` (1.7.3, Acidanthera)
 - `Kexts/IOSkywalkFamily.kext` (1.0 / v1.2.0, OCLP legacy Wi-Fi stack)

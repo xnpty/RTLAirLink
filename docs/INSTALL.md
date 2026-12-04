@@ -1,36 +1,36 @@
-# Install RTLAirLink 0.5.0
+# Install RTLAirLink 0.5.1
 
 Use this release on x86_64 macOS Tahoe 26 with an existing OpenCore EFI. Hardware verification was performed on **Realtek RTL8852BE** (`macOS Tahoe 25G241`, `OpenCore 1.0.9`). Other Realtek PCIe cards listed in the README are **untested**, and AirDrop/AWDL may not work on them.
 
 ## Option 1: One-command Terminal install (recommended)
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.0/install-rtlairlink.sh | bash
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/install-rtlairlink.sh | bash
 ~~~
 
 With bundled Realtek USB Bluetooth kexts (`BlueToolFixup.kext` + `RealtekBluetoothFirmware.kext`):
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.0/install-rtlairlink.sh | bash -s -- --with-bluetooth
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/install-rtlairlink.sh | bash -s -- --with-bluetooth
 ~~~
 
 ## Option 2: Download ZIP and run locally (works offline)
 
-1. Download and extract [RTLAirLink-v0.5.0-x86_64.zip](https://github.com/xnpty/RTLAirLink/releases/download/v0.5.0/RTLAirLink-v0.5.0-x86_64.zip).
+1. Download and extract [RTLAirLink-v0.5.1-x86_64.zip](https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/RTLAirLink-v0.5.1-x86_64.zip).
 2. Double-click `Install-RTLAirLink.command` (or run `bash Install-RTLAirLink.command` in Terminal).
 3. Review the preview (target EFI, kexts to install/replace, load order, and boot-args), enter `y` to back up and apply, and optionally enter `y` to install the `rtlairlink-rtgd` background service for smooth iPhone Mirroring.
 4. Restart macOS.
 
-## What is bundled in v0.5.0
+## What is bundled in v0.5.1
 
-All required Tahoe-verified kexts and `ocvalidate` are bundled directly inside `RTLAirLink-v0.5.0-x86_64.zip`:
+All required Tahoe-verified kexts and `ocvalidate` are bundled directly inside `RTLAirLink-v0.5.1-x86_64.zip`:
 
 - `Kexts/Lilu.kext` (1.7.3)
-- `Kexts/RTLAirBridge.kext` (0.5.0, UUID-bound to `RTLAirLinkFront.kext`)
+- `Kexts/RTLAirBridge.kext` (0.5.1, UUID-bound to `RTLAirLinkFront.kext`)
 - `Kexts/IOSkywalkFamily.kext` (1.0 / v1.2.0)
 - `Kexts/IO80211FamilyLegacy.kext` (1200.12.2b1, clean with `AirPortBrcmNIC.kext` removed)
 - `Kexts/AMFIPass.kext` (1.4.1, Tahoe-verified build)
-- `Kexts/RTLAirLink.kext` (0.5.0, containing `Contents/PlugIns/RTLAirLinkFront.kext`)
+- `Kexts/RTLAirLink.kext` (0.5.1, containing `Contents/PlugIns/RTLAirLinkFront.kext`)
 - `Kexts-Bluetooth/BlueToolFixup.kext` (2.7.3) & `RealtekBluetoothFirmware.kext` (1.0.2)
 - `tools/rtlairlinkctl`, `tools/rtlairlink-rtgd`, `tools/install-rtgd.sh`, `tools/ocvalidate`
 
@@ -52,7 +52,7 @@ By default, the installer **replaces** any differing or older copies of these ke
 Example dry run:
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.0/install-rtlairlink.sh | bash -s -- --efi /Volumes/EFI --dry-run
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/install-rtlairlink.sh | bash -s -- --efi /Volumes/EFI --dry-run
 ~~~
 
 ## Exact OpenCore Load Order and Settings
