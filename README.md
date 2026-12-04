@@ -65,15 +65,17 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/install-
 
 ## Supported Realtek PCIe Cards
 
-| Card Model | PCI IDs (`10ec:xxxx`) | Wi-Fi Standard | Status | AirDrop / AWDL |
+| Card Model | PCI IDs (`10ec:xxxx`) | Wi-Fi Standard | Wi-Fi (`en1`) | AirDrop / AWDL (`awdl0`) |
 | --- | --- | --- | --- | --- |
-| **RTL8852BE** | `10ec:b852`, `10ec:b85b` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Tested & Verified** | **Full Support** (HE-SU up to `65.4 MB/s` e2e / `76.2 MB/s` wire, auto AC fallback, iPhone Mirroring) |
-| **RTL8851BE** | `10ec:b851` | Wi-Fi 6 (802.11ax, 1×1, 80 MHz) | **Untested** | Untested — AWDL currently verified on `RTL8852B` |
-| **RTL8852AE** | `10ec:8852`, `10ec:a85a` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Untested** | Untested — AWDL currently verified on `RTL8852B` |
-| **RTL8852BTE** | `10ec:b520` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Untested** | Untested — AWDL currently verified on `RTL8852B` |
-| **RTL8852CE** | `10ec:c852` | Wi-Fi 6E (802.11ax, 2×2, 160 MHz) | **Untested** | Untested — AWDL currently verified on `RTL8852B` |
-| **RTL8922AE** | `10ec:8922`, `10ec:892b` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Untested** | Untested — AWDL currently verified on `RTL8852B` |
-| **RTL8922DE** | `10ec:892d`, `10ec:882d`, `10ec:895d` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Untested** | Untested — AWDL currently verified on `RTL8852B` |
+| **RTL8852BE** | `10ec:b852`, `10ec:b85b` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Tested & Verified** | **Full Support** (HE-SU up to `65.4 MB/s` e2e / `76.2 MB/s` wire, auto AC fallback, full Continuity) |
+| **RTL8852BTE** | `10ec:b520` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Untested** (driver & FW bundled) | **Hardware-capable (`chanctx=2`), gated to `RTL8852B`** — same `8852B` family; testers welcome |
+| **RTL8852CE** | `10ec:c852` | Wi-Fi 6E (802.11ax, 2×2, 160 MHz) | **Untested** (driver & FW bundled) | **Hardware-capable (`chanctx=2`, AX gen), gated to `RTL8852B`** — testers welcome |
+| **RTL8851BE** | `10ec:b851` | Wi-Fi 6 (802.11ax, 1×1, 80 MHz) | **Untested** (driver & FW bundled) | **Not Supported** (no hardware channel context, `chanctx=0`) |
+| **RTL8852AE** | `10ec:8852`, `10ec:a85a` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Untested** (driver & FW bundled) | **Not Supported** (firmware lacks dual channel context / beacon filtering, `chanctx=1`) |
+| **RTL8922AE** | `10ec:8922`, `10ec:892b` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Untested** (driver & FW bundled) | **Not Yet Enabled** (Wi-Fi 7 `BE` gen — currently gated to `RTL8852B`) |
+| **RTL8922DE** | `10ec:892d`, `10ec:882d`, `10ec:895d` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Untested** (driver & FW bundled) | **Not Yet Enabled** (Wi-Fi 7 `BE` gen — currently gated to `RTL8852B`) |
+
+> **Note:** All cards above have their `rtw89` driver and firmware bundled for standard Wi-Fi (`en1`), though only `RTL8852BE` has been verified on real hardware. Native AWDL / AirDrop requires dual hardware channel contexts (`support_chanctx_num = 2`), which rules out `RTL8851BE` and `RTL8852AE` despite being Wi-Fi 6. `RTL8852BTE` and `RTL8852CE` are the closest hardware candidates — open an issue if you have one and want to test enabling AWDL.
 
 **Requirements:** macOS Tahoe 26 (`x86_64`, Intel or AMD) with OpenCore and Python 3.9+.
 

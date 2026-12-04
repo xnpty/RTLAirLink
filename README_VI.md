@@ -65,15 +65,17 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v0.5.1/install-
 
 ## Danh sách card Realtek PCIe hỗ trợ
 
-| Mẫu card | PCI ID (`10ec:xxxx`) | Chuẩn Wi-Fi | Trạng thái | AirDrop / AWDL |
+| Mẫu card | PCI ID (`10ec:xxxx`) | Chuẩn Wi-Fi | Wi-Fi (`en1`) | AirDrop / AWDL (`awdl0`) |
 | --- | --- | --- | --- | --- |
-| **RTL8852BE** | `10ec:b852`, `10ec:b85b` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Đã kiểm thử (Verified)** | **Hỗ trợ đầy đủ** (HE-SU tối đa `65.4 MB/s` thực tế / `76.2 MB/s` wire, tự fallback AC, iPhone Mirroring) |
-| **RTL8851BE** | `10ec:b851` | Wi-Fi 6 (802.11ax, 1×1, 80 MHz) | **Chưa kiểm thử** | Chưa kiểm thử — AWDL hiện mới kiểm chứng trên `RTL8852B` |
-| **RTL8852AE** | `10ec:8852`, `10ec:a85a` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Chưa kiểm thử** | Chưa kiểm thử — AWDL hiện mới kiểm chứng trên `RTL8852B` |
-| **RTL8852BTE** | `10ec:b520` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Chưa kiểm thử** | Chưa kiểm thử — AWDL hiện mới kiểm chứng trên `RTL8852B` |
-| **RTL8852CE** | `10ec:c852` | Wi-Fi 6E (802.11ax, 2×2, 160 MHz) | **Chưa kiểm thử** | Chưa kiểm thử — AWDL hiện mới kiểm chứng trên `RTL8852B` |
-| **RTL8922AE** | `10ec:8922`, `10ec:892b` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Chưa kiểm thử** | Chưa kiểm thử — AWDL hiện mới kiểm chứng trên `RTL8852B` |
-| **RTL8922DE** | `10ec:892d`, `10ec:882d`, `10ec:895d` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Chưa kiểm thử** | Chưa kiểm thử — AWDL hiện mới kiểm chứng trên `RTL8852B` |
+| **RTL8852BE** | `10ec:b852`, `10ec:b85b` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Đã kiểm thử (Verified)** | **Hỗ trợ đầy đủ** (HE-SU tối đa `65.4 MB/s` thực tế / `76.2 MB/s` wire, tự fallback AC, đầy đủ Continuity) |
+| **RTL8852BTE** | `10ec:b520` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Chưa kiểm thử** (đã nhúng driver & FW) | **Phần cứng đủ điều kiện (`chanctx=2`), đang khóa ở `RTL8852B`** — cùng họ `8852B`, cần máy thật để test mở khóa |
+| **RTL8852CE** | `10ec:c852` | Wi-Fi 6E (802.11ax, 2×2, 160 MHz) | **Chưa kiểm thử** (đã nhúng driver & FW) | **Phần cứng đủ điều kiện (`chanctx=2`, gen AX), đang khóa ở `RTL8852B`** — cần máy thật để test mở khóa |
+| **RTL8851BE** | `10ec:b851` | Wi-Fi 6 (802.11ax, 1×1, 80 MHz) | **Chưa kiểm thử** (đã nhúng driver & FW) | **Không hỗ trợ** (thiếu channel context phần cứng, `chanctx=0`) |
+| **RTL8852AE** | `10ec:8852`, `10ec:a85a` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Chưa kiểm thử** (đã nhúng driver & FW) | **Không hỗ trợ** (firmware thiếu dual channel context / beacon filtering, `chanctx=1`) |
+| **RTL8922AE** | `10ec:8922`, `10ec:892b` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Chưa kiểm thử** (đã nhúng driver & FW) | **Chưa mở** (thế hệ Wi-Fi 7 `BE` — hiện đang khóa ở `RTL8852B`) |
+| **RTL8922DE** | `10ec:892d`, `10ec:882d`, `10ec:895d` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Chưa kiểm thử** (đã nhúng driver & FW) | **Chưa mở** (thế hệ Wi-Fi 7 `BE` — hiện đang khóa ở `RTL8852B`) |
+
+> **Lưu ý:** Tất cả các card trên đều đã được nhúng sẵn driver `rtw89` và firmware cho Wi-Fi thường (`en1`), nhưng hiện mới kiểm thử thực tế trên `RTL8852BE`. Tính năng AWDL / AirDrop gốc yêu cầu phần cứng có 2 channel context (`support_chanctx_num = 2`), nên `RTL8851BE` và `RTL8852AE` dù là Wi-Fi 6 vẫn không chạy được AWDL. `RTL8852BTE` và `RTL8852CE` có kiến trúc gần nhất với `RTL8852BE` — nếu bạn đang có card này và muốn hỗ trợ test mở khóa AWDL, hãy mở một issue trên GitHub.
 
 **Yêu cầu:** macOS Tahoe 26 (`x86_64`, Intel hoặc AMD) dùng OpenCore và Python 3.9 trở lên.
 
