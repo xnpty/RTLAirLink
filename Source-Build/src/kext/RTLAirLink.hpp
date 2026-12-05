@@ -95,6 +95,9 @@ private:
     void disconnectFront();
     void nativeRxFrame(const uint8_t *frame, size_t len);
     void nativeTxWake();
+    void nativeAdoptCountry(const char raw[2], const char *source);
+    void nativeAdoptCountryFromLink(const struct rtw89_glue_link &link);
+    void nativeAdoptCountryFromScan();
     void nativeLink(const struct rtw89_glue_link &link);
     void nativeNotify(UInt32 events);
     void nativeEvents();

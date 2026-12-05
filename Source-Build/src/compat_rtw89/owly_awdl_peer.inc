@@ -73,6 +73,8 @@ static bool owly_peer_txop = true; /* 5 GHz AC_BE TXOP burst while HE peer activ
 static bool owly_peer_edca_burst = false;
 static unsigned int owly_peer_he_probing;
 static unsigned int owly_amsdu_verified, owly_amsdu_init_fails, owly_amsdu_fallback;
+static uint16_t owly_last_rx_ba_window;
+static bool owly_last_rx_ba_he_ext;
 static struct work_struct owly_peer_delivery_work;
 static struct delayed_work owly_peer_reorder_work;
 #define OWLY_PEER_READY_SIZE 2048u
@@ -94,6 +96,7 @@ static void owly_peer_init(void)
  __atomic_store_n(&owly_amsdu_verified,0u,__ATOMIC_RELAXED);
  __atomic_store_n(&owly_amsdu_init_fails,0u,__ATOMIC_RELAXED);
  __atomic_store_n(&owly_amsdu_fallback,0u,__ATOMIC_RELAXED);
+ owly_last_rx_ba_window=0u;owly_last_rx_ba_he_ext=false;
  owly_peer_ready_head=owly_peer_ready_count=0;owly_peer_ready_drops=0;
  INIT_WORK(&owly_peer_delivery_work,owly_peer_delivery_run);
  INIT_DELAYED_WORK(&owly_peer_reorder_work,owly_peer_reorder_run);
@@ -379,6 +382,10 @@ static void owly_peer_refresh_rx_ba_diag_locked(struct owly_awdl_radio_peer *p)
  }
  p->rx_ba_window = win;
  p->rx_ba_he_ext = ext;
+ if (win > 0u) {
+  owly_last_rx_ba_window = win;
+  owly_last_rx_ba_he_ext = ext;
+ }
 }
 static void owly_peer_rx_diag(uint16_t *rx_ba_window, bool *rx_ba_he_ext)
 {
@@ -393,6 +400,10 @@ static void owly_peer_rx_diag(uint16_t *rx_ba_window, bool *rx_ba_he_ext)
    win = p->rx_ba_window;
   if (p->rx_ba_he_ext)
    ext = true;
+ }
+ if (!win && owly_last_rx_ba_window) {
+  win = owly_last_rx_ba_window;
+  ext = owly_last_rx_ba_he_ext;
  }
  spin_unlock(&owly_peer_lock);
  if (rx_ba_window) *rx_ba_window = win;
@@ -977,7 +988,7 @@ static bool owly_peer_data_rx(struct sk_buff *skb)
  if(p && !memcmp(raw+4,p->own,6) && (p->ba_map&(1u<<tid))){
   const uint64_t now=glue_now_us();
   owly_ba_push(&p->reorder[tid],owly_ba_le16(raw+22)>>4,skb,now,owly_peer_good,owly_peer_bad,&q);
-  owly_ba_timeout(&p->reorder[tid],now,owly_peer_good,&q);
+  owly_peer_timeout_tid_locked(p,tid,now,&q);
   arm_reorder=p->reorder[tid].stored!=0;
   consumed=true;}
  spin_unlock(&owly_peer_lock);owly_peer_queues_finish(&q);
@@ -1144,8 +1155,13 @@ static void owly_peer_tick(struct ieee80211_channel *ch)
     const int rx_mac_id = p->rx_cam_seen ? p->rx_cam_mac_id : -1;
     const bool active = (p->ba_map & tid_bit) != 0;
     const bool matching_cam = rx_mac_id >= 0 && rx_mac_id == sta_mac_id;
+    const uint16_t old_win = old->window;
+    const bool old_has_ext = old->has_ext;
+    const uint8_t old_ext_data = old->ext_data;
+    const bool same_window = old_win == r.window ||
+        (r.window > OWLY_BA_WINDOW && old_win == OWLY_BA_WINDOW);
     const bool duplicate = active && old->token == r.token && old->ssn == r.ssn &&
-        old->window == r.window && old->timeout == r.timeout;
+        same_window && old->timeout == r.timeout;
     const bool replace = r.immediate && !(duplicate && matching_cam);
     if (replace) {
      p->ba_map &= (uint16_t)~tid_bit;
@@ -1159,6 +1175,9 @@ static void owly_peer_tick(struct ieee80211_channel *ch)
     if (!r.immediate) {
      status = 38;
     } else if (!replace) {
+     r.window = old_win;
+     r.has_ext = old_has_ext;
+     r.ext_data = old_ext_data;
      status = 0;
     } else {
      if (active)

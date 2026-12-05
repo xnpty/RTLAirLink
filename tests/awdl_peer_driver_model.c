@@ -673,12 +673,32 @@ static void rx_ba_he_256(void)
     owly_peer_tick(&channel);
     assert(last_submit_len == 33u && (owly_ba_le16(last_response + 29) >> 6) == 64u);
     assert(p->reorder[1].active && p->reorder[1].size == 64u);
+    /* Retransmitted ADDBA Req (128 MPDU) after dynamic-CAM 64-MPDU clamp must be
+     * treated as a duplicate and reply 64 MPDU without tearing down the live session. */
+    {
+        const unsigned fw_before = fw_starts;
+        req = request(43, 1);
+        owly_ba_put16(req->data + 27, (uint16_t)(3u | (1u << 2) | (128u << 6)));
+        receive(req);
+        last_submit_len = 0;
+        owly_peer_tick(&channel);
+        assert(fw_starts == fw_before);
+        assert(last_submit_len == 33u && (owly_ba_le16(last_response + 29) >> 6) == 64u);
+        assert(p->reorder[1].active && p->reorder[1].size == 64u);
+    }
     no_entry = false;
 
-    /* 2b. Hole-timeout watchdog: 8 reorder timeouts on >64 window latch rx_ba_fallback=true,
-     * clamping subsequent ADDBA negotiations back to 64 MPDU automatically. */
-    assert(!p->rx_ba_fallback);
-    for (unsigned h = 0; h < 8u; ++h) {
+    /* 2b. Hole-timeout watchdog: both active-RX timeouts (owly_peer_data_rx) and
+     * idle timer sweeps count toward the 8-hole threshold that latches rx_ba_fallback. */
+    assert(!p->rx_ba_fallback && p->rx_ba_holes == 0u);
+    for (unsigned h = 0; h < 4u; ++h) {
+        uint16_t sn = (uint16_t)(250u + h * 10u);
+        assert(receive_data(qos(sn, 0)));
+        current += OWLY_BA_HOLE_US + 1000u;
+        assert(receive_data(qos((uint16_t)(sn + 2u), 0)));
+    }
+    assert(p->rx_ba_holes == 4u && !p->rx_ba_fallback);
+    for (unsigned h = 4u; h < 8u; ++h) {
         uint16_t sn = (uint16_t)(250u + h * 10u);
         assert(receive_data(qos(sn, 0)));
         current += OWLY_BA_HOLE_US + 1000u;
@@ -696,8 +716,13 @@ static void rx_ba_he_256(void)
     assert((owly_ba_le16(last_response + 29) >> 6) == 64u);
     assert(p->reorder[2].active && p->reorder[2].size == 64u);
 
-    /* 3. Non-HE (2.4 GHz) peer requesting 256-MPDU -> clamped to 64-MPDU + 33B legacy reply. */
+    /* 2c. Sticky RX BA diagnostics remain visible after peer teardown. */
     owly_peer_close_all();
+    diag_win = 0; diag_ext = false;
+    owly_peer_rx_diag(&diag_win, &diag_ext);
+    assert(diag_win == 128u && diag_ext);
+
+    /* 3. Non-HE (2.4 GHz) peer requesting 256-MPDU -> clamped to 64-MPDU + 33B legacy reply. */
     reset();
     channel.band = NL80211_BAND_2GHZ;
     aux.bss_conf.chanreq.oper.width = NL80211_CHAN_WIDTH_20;

@@ -12,6 +12,7 @@
  */
 #include "RTLAirLink.hpp"
 #include "rtw89_chips.h"
+#include "rtw89_country_vote.hpp"
 #include "rtw89_scan_ioctl.hpp"
 #include "../rtw89_release.h"
 
@@ -54,6 +55,8 @@ struct RTLAirLink::NativeState {
     uint32_t authLower = APPLE80211_AUTHTYPE_OPEN;
     uint32_t authUpper = APPLE80211_AUTHTYPE_NONE;
     uint8_t countryCode[APPLE80211_MAX_CC_LEN] = { 'Z', 'Z', 0 };
+    bool countrySetByMacOS = false;
+    bool scanBridgeLogged = false;
     uint32_t powerSave = APPLE80211_POWERSAVE_MODE_DISABLED;
     uint8_t rsnIe[64] = {};             /* set by IO80211 for the next join */
     uint8_t rsnIeLen = 0;
@@ -462,6 +465,8 @@ void RTLAirLink::nativeEvents()
 
         _ns->scanInProgress = false;
         _ns->scanCursor = 0;
+        if (!(events & kNativeEventScanAborted))
+            nativeAdoptCountryFromScan();
         nativePost(APPLE80211_M_SCAN_DONE, &result, sizeof(result));
     }
     if (events & kNativeEventLink) {
@@ -818,6 +823,74 @@ void RTLAirLink::nativeTxWake()
     _ns->front.tx_wake(_ns->front.ctx);
 }
 
+void RTLAirLink::nativeAdoptCountry(const char raw[2], const char *source)
+{
+    char cc[2];
+    bool changed = false;
+
+    if (!_ns || !rtw89NormalizeCountryAlpha2(raw, cc))
+        return;
+    IOLockLock(_commandLock);
+    if (_ns && !_ns->countrySetByMacOS &&
+        (_ns->countryCode[0] != static_cast<uint8_t>(cc[0]) ||
+         _ns->countryCode[1] != static_cast<uint8_t>(cc[1]))) {
+        _ns->countryCode[0] = static_cast<uint8_t>(cc[0]);
+        _ns->countryCode[1] = static_cast<uint8_t>(cc[1]);
+        _ns->countryCode[2] = 0;
+        rtw89_glue_set_country(cc);
+        changed = true;
+    }
+    IOLockUnlock(_commandLock);
+    if (changed) {
+        LOG("country adopted from %s: %.2s", source, cc);
+        nativePost(APPLE80211_M_COUNTRY_CODE_CHANGED, nullptr, 0);
+    }
+}
+
+void RTLAirLink::nativeAdoptCountryFromLink(const struct rtw89_glue_link &link)
+{
+    char cc[2];
+
+    if (!_ns || _ns->countrySetByMacOS)
+        return;
+    if (rtw89NormalizeCountryAlpha2(link.country, cc)) {
+        nativeAdoptCountry(cc, "AP");
+        return;
+    }
+    /* rtw89_cfg80211_country_ie() updates rtwdev->regulatory.regd asynchronously
+     * on reg_work; parse the associated AP's Country IE (EID 7) directly so
+     * country adoption on link-up never races reg_work. */
+    Scratch iesBuf(1024);
+    size_t len = 0;
+    if (iesBuf.p &&
+        rtw89_glue_find_bss(link.bssid, nullptr, iesBuf.bytes(), 1024, &len, nullptr) &&
+        rtw89ExtractCountryIe(iesBuf.bytes(), len, cc))
+        nativeAdoptCountry(cc, "AP");
+}
+
+void RTLAirLink::nativeAdoptCountryFromScan()
+{
+    char cc[2];
+
+    if (!_ns || _ns->countrySetByMacOS ||
+        rtw89ValidCountryAlpha2(reinterpret_cast<const char *>(_ns->countryCode)))
+        return;
+    Scratch listBuf(128 * sizeof(struct rtw89_glue_bss));
+    Scratch iesBuf(1024);
+    if (!listBuf.p || !iesBuf.p)
+        return;
+    struct rtw89_glue_bss *list = reinterpret_cast<struct rtw89_glue_bss *>(listBuf.bytes());
+    const unsigned int n = rtw89_glue_scan_results(list, 128);
+    Rtw89CountryVoter voter;
+    for (unsigned int i = 0; i < n; i++) {
+        size_t len = 0;
+        if (rtw89_glue_find_bss(list[i].bssid, nullptr, iesBuf.bytes(), 1024, &len, nullptr))
+            voter.addFromIes(iesBuf.bytes(), len);
+    }
+    if (voter.winner(cc))
+        nativeAdoptCountry(cc, "scan");
+}
+
 /* The link state changed (publishLink() has the new one). */
 void RTLAirLink::nativeLink(const struct rtw89_glue_link &link)
 {
@@ -832,6 +905,7 @@ void RTLAirLink::nativeLink(const struct rtw89_glue_link &link)
         _ns->linkUp = true;
         _ns->roamInProgress = false;
         memcpy(_ns->lastBssid, link.bssid, 6);
+        nativeAdoptCountryFromLink(link);
         _ns->front.set_link(_ns->front.ctx, true, mbit * 1000000ULL, 0);
         /* the join macOS asked for is complete: associated and keys in place */
         nativePost(APPLE80211_M_ASSOC_DONE, nullptr, 0);
@@ -844,6 +918,7 @@ void RTLAirLink::nativeLink(const struct rtw89_glue_link &link)
 
         memcpy(_ns->lastBssid, link.bssid, 6);
         _ns->roamInProgress = false;
+        nativeAdoptCountryFromLink(link);
         _ns->front.set_link(_ns->front.ctx, true, mbit * 1000000ULL, 0);
         nativePost(APPLE80211_M_BSSID_CHANGED, nullptr, 0);
         nativePost(APPLE80211_M_ROAMED, nullptr, 0);
@@ -1078,8 +1153,12 @@ int RTLAirLink::nativeScanHostPayload(unsigned int number, const void *payload,
         LOG("native scan bridge rejected: %s, type %u, wire size %u", entry, number, length);
         return EINVAL;
     }
-    LOG("native scan bridge: %s, type %u, wire size %u, target length %u, channels %u",
-        entry, number, length, scan.ssid_len, scan.num_channels);
+    if (!_ns || !_ns->scanBridgeLogged || scan.ssid_len || scan.num_channels) {
+        if (_ns)
+            _ns->scanBridgeLogged = true;
+        LOG("native scan bridge: %s, type %u, wire size %u, target length %u, channels %u",
+            entry, number, length, scan.ssid_len, scan.num_channels);
+    }
     return errnoOf(nativeRequest(true, APPLE80211_IOC_SCAN_REQ, &scan));
 }
 
@@ -2185,14 +2264,17 @@ int RTLAirLink::nativeRequest(bool isSet, int number, void *data)
             static_cast<struct apple80211_country_code_data *>(data);
 
         if (isSet) {
-            if (d->cc[0] != 'x' && d->cc[0] != 'X') {
-                memcpy(_ns->countryCode, d->cc, sizeof(_ns->countryCode));
-                _ns->countryCode[APPLE80211_MAX_CC_LEN - 1] = 0;
-                /* the regulatory domain while not connected: 6 GHz needs one */
+            char cc[2];
+            if (rtw89NormalizeCountryAlpha2(reinterpret_cast<const char *>(d->cc), cc)) {
                 IOLockLock(_commandLock);
-                rtw89_glue_set_country(reinterpret_cast<const char *>(_ns->countryCode));
+                _ns->countryCode[0] = static_cast<uint8_t>(cc[0]);
+                _ns->countryCode[1] = static_cast<uint8_t>(cc[1]);
+                _ns->countryCode[2] = 0;
+                _ns->countrySetByMacOS = true;
+                /* the regulatory domain while not connected: 6 GHz needs one */
+                rtw89_glue_set_country(cc);
                 IOLockUnlock(_commandLock);
-                LOG("country set by macOS: %.2s", _ns->countryCode);
+                LOG("country set by macOS: %.2s", cc);
                 nativePost(APPLE80211_M_COUNTRY_CODE_CHANGED, nullptr, 0);
             }
             return kIOReturnSuccess;
@@ -2591,6 +2673,8 @@ int RTLAirLink::nativeAwdlSyncRequest(bool isSet,int number,void *data)
         setProperty("OwlyNativeTXPeerMode",static_cast<unsigned long long>(st.tx_peer_mode),32);
         setProperty("OwlyNativeTXPeerMCS",static_cast<unsigned long long>(st.tx_peer_mcs),32);
         setProperty("OwlyNativeTXPeerRateMbps",static_cast<unsigned long long>(st.tx_peer_rate_mbps),32);
+        setProperty("OwlyAWDLRxBAWindow",static_cast<unsigned long long>(st.rx_ba_window),32);
+        setProperty("OwlyAWDLRxBAHEExt",st.rx_ba_he_ext);
 #endif
         return kIOReturnSuccess;
     }

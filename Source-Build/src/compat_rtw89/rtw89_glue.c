@@ -644,6 +644,7 @@ static struct {
     uint64_t moved_us, root_us, slot_log_us;
     uint32_t switch_avg_us, lead_us;
     uint64_t peer_log_us;
+    uint64_t last_off_sig;
     uint8_t last_follow, last_data_ch;
     bool last_rooted;
 } owly_mc;
@@ -3728,17 +3729,36 @@ static void owly_mc_work_run(struct wiphy *wiphy, struct wiphy_work *work)
     if (!owly_mc_should_run()) {
         const bool was = owly_mc.enabled;
         const uint64_t t = glue_now_us();
-        if (!owly_mc.peer_log_us || t - owly_mc.peer_log_us >= 5000000u) {
-            struct rtw89_mlme_status st;
-            rtw89_mlme_get_status(&st);
+        struct rtw89_mlme_status st;
+        rtw89_mlme_get_status(&st);
+        const bool has_vif = owly_core04c_vif != NULL;
+        const bool is_bound = owly_radio_is_bound(&owly_radio_state);
+        const bool is_shared = rtw89_mlme_awdl_shared_chanctx() != NULL;
+        const uint64_t sig =
+            ((uint64_t)has_vif) |
+            ((uint64_t)is_bound << 1) |
+            ((uint64_t)owly_radio_state.blocked << 2) |
+            ((uint64_t)(owly_radio_state.last_error != 0) << 3) |
+            ((uint64_t)st.awdl_channel_owned << 4) |
+            ((uint64_t)is_shared << 5) |
+            ((uint64_t)glue.scanning << 6) |
+            ((uint64_t)owly_sync_state.requested << 7) |
+            ((uint64_t)owly_sync_state.explicitly_disabled << 8) |
+            ((uint64_t)((unsigned)st.state & 0xfu) << 12) |
+            ((uint64_t)st.freq << 16) |
+            ((uint64_t)((uint32_t)owly_radio_state.last_error & 0xffffu) << 32);
+        const bool fault = owly_radio_state.blocked || owly_radio_state.last_error != 0;
+        if (was || !owly_mc.peer_log_us || sig != owly_mc.last_off_sig ||
+            (fault && t - owly_mc.peer_log_us >= 60000000u)) {
             owly_mc.peer_log_us = t;
+            owly_mc.last_off_sig = sig;
             IOLog("OWLY mc off: vif=%d bound=%d blocked=%d err=%d attempts=%u binds=%u "
                   "state=%d owned=%d freq=%u shared=%d scanning=%d requested=%d disabled=%d\n",
-                  owly_core04c_vif != NULL, owly_radio_is_bound(&owly_radio_state),
+                  has_vif, is_bound,
                   owly_radio_state.blocked, owly_radio_state.last_error,
                   (unsigned)owly_radio_state.attempts, (unsigned)owly_radio_state.binds,
                   (int)st.state, st.awdl_channel_owned, (unsigned)st.freq,
-                  rtw89_mlme_awdl_shared_chanctx() != NULL, glue.scanning,
+                  is_shared, glue.scanning,
                   owly_sync_state.requested, owly_sync_state.explicitly_disabled);
         }
         owly_mc_stop();
@@ -4048,7 +4068,7 @@ static void owly_sync_work_run(struct wiphy *wiphy,struct wiphy_work *work)
         if (owly_sync_state.last_native_mi) {
             const uint64_t count=owly_sync_state.native_mi_handed_off;
             const bool unicast=(owly_sync_txbuf[4]&1u)==0;
-            if (unicast || count<=4 || rc || !(count%64))
+            if (unicast || count<=4 || rc || !(count%1024))
                 IOLog("OWLY native MI: handoff=%llu unicast=%u ch=%u bytes=%u rc=%d "
                       "remote_master_ch=%u shared_slots=0x%04x\n",
                       (unsigned long long)count,(unsigned)unicast,
@@ -4058,7 +4078,7 @@ static void owly_sync_work_run(struct wiphy *wiphy,struct wiphy_work *work)
                       (unsigned)owly_sync_state.shared_slots);
         }
 #endif
-        if (owly_sync_state.handed_off<=4 || rc || !(owly_sync_state.handed_off%64))
+        if (owly_sync_state.handed_off<=4 || rc || !(owly_sync_state.handed_off%1024))
             IOLog("OWLY software AWDL: action handoff=%llu failed=%llu ch=%u bytes=%u rc=%d (NOT RF confirmation)\n",
                   (unsigned long long)owly_sync_state.handed_off,
                   (unsigned long long)owly_sync_state.failed,
