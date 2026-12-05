@@ -337,6 +337,23 @@ static struct {
     bool rejoin_scanned;                /* this attempt has had its scan */
     unsigned int rejoin_tries;          /* attempts since the connection was lost */
     u32 rejoins;                        /* times it came back */
+    /* Mesh roaming (802.11k / 802.11v / 802.11r + RSSI / macOS ROAM) */
+    bool roam_off;                      /* -rtw89noroam or APPLE80211_IOC_ROAMING=0 */
+    bool roaming;                       /* active same-ESS roam: keep BSD link up */
+    bool roam_req_pending;              /* pending explicit BTM / IOC_ROAM request */
+    bool roam_pending_scan;             /* waiting for targeted roam scan to finish */
+    bool roam_scanned;                  /* explicit request already had one scan */
+    bool roam_req_has_bssid;
+    u8 roam_req_bssid[ETH_ALEN];
+    u16 roam_req_freq;
+    u8 roam_req_band;                   /* 0=any, 1=2.4G, 2=5G, 3=6G */
+    s8 roam_thresh;                     /* RSSI trigger in dBm (default -72) */
+    unsigned long roam_started;         /* jiffies when active roam started */
+    unsigned long last_roam;            /* jiffies of last completed roam */
+    unsigned long last_roam_scan;       /* jiffies of last background roam scan */
+    u32 roams;                          /* completed seamless roams since probe */
+    struct delayed_work roam_work;
+    struct delayed_work roam_mon_work;
     unsigned long scan_started;
     bool scan_connected;                /* the scan started while associated */
     bool awdl_other_bss;                /* the AWDL receive filter is relaxed */
@@ -410,6 +427,10 @@ struct rtw89_glue_bss_entry;
 static void glue_bss_describe(struct rtw89_glue_bss_entry *e);
 static void glue_rejoin_work(struct work_struct *work);
 static void glue_rejoin_queue(unsigned long delay);
+static void glue_roam_work(struct work_struct *work);
+static void glue_roam_mon_work(struct work_struct *work);
+static void glue_roam_from_mlme(const u8 bssid[ETH_ALEN], u16 freq, bool disassoc_imminent);
+static bool glue_can_roam_from_mlme(bool disassoc_imminent);
 
 #if defined(OWLY_AWDL_RADIO_SCC) && OWLY_AWDL_RADIO_SCC
 #if !defined(OWLY_BACKEND_REAL_VIF) || !OWLY_BACKEND_REAL_VIF || \
@@ -1071,11 +1092,15 @@ int rtw89_glue_probe(const struct rtw89_glue_platform *platform,
 #endif
 #endif
     INIT_DELAYED_WORK(&glue.rejoin_work, glue_rejoin_work);
+    INIT_DELAYED_WORK(&glue.roam_work, glue_roam_work);
+    INIT_DELAYED_WORK(&glue.roam_mon_work, glue_roam_mon_work);
+    glue.roam_thresh = -72;
     glue.rejoin_wq = alloc_ordered_workqueue("rtw89_rejoin", 0);
 #if defined(RTW89_MACOS)
     {
         char flag[8];
         glue.powersave_off = PE_parse_boot_argn("-rtw89nops", flag, sizeof(flag));
+        glue.roam_off = PE_parse_boot_argn("-rtw89noroam", flag, sizeof(flag));
     }
 #endif
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
@@ -2432,6 +2457,10 @@ static void glue_scan_done(void *ctx, bool aborted)
     /* the attempt to get the network back was waiting for this */
     if (glue.rejoining)
         glue_rejoin_queue(0);
+    if (glue.roam_pending_scan && glue.up && glue.rejoin_wq) {
+        glue.roam_pending_scan = false;
+        queue_delayed_work(glue.rejoin_wq, &glue.roam_work, 0);
+    }
 #if defined(OWLY_AWDL_RADIO_SCC) && OWLY_AWDL_RADIO_SCC
     /* A VIF created during a scan stays pending. Re-evaluate on the wiphy
      * worker, never by changing channel from this completion callback.
@@ -2641,19 +2670,40 @@ static void glue_link_notify(void)
 #endif
     if (st.state == RTW89_MLME_CONNECTED) {
         if (glue.want.valid) {
-            if (glue.rejoining) {
+            if (glue.roaming) {
+                glue.roaming = false;
+                glue.roams++;
+                glue.last_roam = jiffies;
+                IOLog("[rtw89] roamed seamlessly to %02x:%02x:%02x:%02x:%02x:%02x (%u MHz)\n",
+                      st.bssid[0], st.bssid[1], st.bssid[2],
+                      st.bssid[3], st.bssid[4], st.bssid[5], st.freq);
+            } else if (glue.rejoining) {
                 glue.rejoins++;
                 IOLog("[rtw89] connected again after %u attempt(s)\n", glue.rejoin_tries);
             }
             glue.want.proven = true;
             if (st.freq)
                 glue.want.last_freq = st.freq;
+        } else {
+            glue.roaming = false;
         }
         glue.rejoining = false;
         glue.rejoin_tries = 0;
         glue_apply_powersave_locked();
+        /* Query 802.11k neighbors once connected and arm periodic RSSI monitor. */
+        rtw89_mlme_request_neighbors();
+        if (glue.up && glue.rejoin_wq && glue.want.valid && !glue.roam_off)
+            queue_delayed_work(glue.rejoin_wq, &glue.roam_mon_work, 10 * HZ);
+    } else if (st.state == RTW89_MLME_IDLE && glue.roaming && st.last_error == 0 &&
+               time_before(jiffies, glue.roam_started + 8 * HZ)) {
+        /* Transient IDLE between teardown of old AP and connect to target AP
+         * inside rtw89_mlme_roam(): keep glue.roaming true and BSD link up. */
     } else if (st.state == RTW89_MLME_IDLE && glue.up && glue.want.valid && glue.want.proven &&
                !glue.rejoin_off) {
+        if (glue.roaming) {
+            IOLog("[rtw89] roam failed (%d): falling back to rejoin\n", st.last_error);
+            glue.roaming = false;
+        }
         glue_apply_powersave_locked();
         if (!glue.rejoining)
             IOLog("[rtw89] connection lost (%d): will join \"%.*s\" again\n", st.last_error,
@@ -2662,6 +2712,7 @@ static void glue_link_notify(void)
         glue.rejoin_scanned = false;
         glue_rejoin_schedule();
     } else if (st.state == RTW89_MLME_IDLE) {
+        glue.roaming = false;
         glue_apply_powersave_locked();
     }
 
@@ -4359,6 +4410,44 @@ int rtw89_glue_awdl_vht_capability(void *output,size_t capacity)
     (void)output;(void)capacity;return -EOPNOTSUPP;
 #endif
 }
+int rtw89_glue_awdl_he_capability(void *output,size_t capacity)
+{
+#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+    if (!output || capacity<OWLY_AWDL_HE_REPLY_BYTES) return -EINVAL;
+    if (!glue.active || !glue.probed) return -ENODEV;
+    mutex_lock(&glue.cmd_lock);wiphy_lock(glue_hw()->wiphy);
+    const struct rtw89_dev *rtwdev = glue_hw()->priv;
+    const struct ieee80211_supported_band *band = glue_hw()->wiphy->bands[NL80211_BAND_5GHZ];
+    int rc = -EOPNOTSUPP;
+    if (rtwdev && band && band->iftype_data) {
+        const struct ieee80211_sta_he_cap *he = NULL;
+        for (unsigned i = 0; i < band->n_iftype_data; ++i) {
+            if ((band->iftype_data[i].types_mask & BIT(NL80211_IFTYPE_STATION)) &&
+                band->iftype_data[i].he_cap.has_he) {
+                he = &band->iftype_data[i].he_cap;
+                break;
+            }
+        }
+        if (he) {
+            const uint8_t max_nss = rtwdev->hal.tx_nss < rtwdev->hal.rx_nss ?
+                rtwdev->hal.tx_nss : rtwdev->hal.rx_nss;
+            uint16_t rx_map = le16_to_cpu(he->he_mcs_nss_supp.rx_mcs_80);
+            uint16_t tx_map = le16_to_cpu(he->he_mcs_nss_supp.tx_mcs_80);
+            for (unsigned s = max_nss; s < 8u; ++s) {
+                rx_map |= (uint16_t)(3u << (s * 2u));
+                tx_map |= (uint16_t)(3u << (s * 2u));
+            }
+            if (owly_awdl_build_he(output, capacity, he->he_cap_elem.mac_cap_info,
+                                   he->he_cap_elem.phy_cap_info, rx_map, tx_map))
+                rc = 0;
+        }
+    }
+    wiphy_unlock(glue_hw()->wiphy);mutex_unlock(&glue.cmd_lock);
+    return rc;
+#else
+    (void)output;(void)capacity;return -EOPNOTSUPP;
+#endif
+}
 int rtw89_glue_awdl_config(bool set,unsigned number,void *data)
 {
 #if defined(OWLY_AWDL_SOFTWARE_SYNC) && OWLY_AWDL_SOFTWARE_SYNC
@@ -4653,6 +4742,7 @@ void rtw89_glue_awdl_tx_stats(struct rtw89_glue_awdl_tx_stats *out)
     out->ring_stalls = __atomic_load_n(&owly_tx_ring_stalls, __ATOMIC_RELAXED);
     out->coalesce_waits = __atomic_load_n(&owly_tx_coalesce_waits, __ATOMIC_RELAXED);
     out->coalesce_us = __atomic_load_n(&owly_tx_coalesce_us, __ATOMIC_RELAXED);
+    owly_peer_rx_diag(&out->rx_ba_window, &out->rx_ba_he_ext);
 }
 #endif
 
@@ -4683,6 +4773,7 @@ int rtw89_glue_awdl_sync_status(struct rtw89_glue_awdl_sync_status *out)
                       &out->tx_amsdu_fallback,&out->tx_he_enabled,
                       &out->tx_peer_mode,&out->tx_peer_mcs,
                       &out->tx_peer_rate_mbps);
+    owly_peer_rx_diag(&out->rx_ba_window,&out->rx_ba_he_ext);
 #endif
     out->skipped=owly_sync_state.skipped;
     out->config_mask=owly_sync_state.native.committed;
@@ -4876,6 +4967,7 @@ static int glue_up_locked(void)
     owly_core04e_r1_attach_attempted = false;
 #endif
     rtw89_mlme_start(hw, glue.vif, glue_link_notify);
+    rtw89_mlme_set_roam_hooks(glue_roam_from_mlme, glue_can_roam_from_mlme);
 #if defined(RTW89_AWDL_VIF_STAGE) && RTW89_AWDL_VIF_STAGE
     rtw89_mlme_awdl_set_release_hook(owly_core04d_detach);
 #endif
@@ -4917,6 +5009,9 @@ static void glue_forget_network(void)
 {
     glue.want.valid = false;
     glue.rejoining = false;
+    glue.roaming = false;
+    glue.roam_req_pending = false;
+    glue.roam_pending_scan = false;
     memset(glue.want.pmk, 0, sizeof(glue.want.pmk));
     memset(glue.want.password, 0, sizeof(glue.want.password));
     glue.want.password_len = 0;
@@ -4931,6 +5026,8 @@ void rtw89_glue_down(void)
     /* before the lock: the work takes it too */
     glue_forget_network();
     cancel_delayed_work_sync(&glue.rejoin_work);
+    cancel_delayed_work_sync(&glue.roam_work);
+    cancel_delayed_work_sync(&glue.roam_mon_work);
 
     mutex_lock(&glue.cmd_lock);
     glue_down_locked();
@@ -5012,6 +5109,8 @@ int rtw89_glue_set_mac(const uint8_t mac[6])
 
     glue_forget_network();
     cancel_delayed_work_sync(&glue.rejoin_work);
+    cancel_delayed_work_sync(&glue.roam_work);
+    cancel_delayed_work_sync(&glue.roam_mon_work);
     mutex_lock(&glue.cmd_lock);
     if (!glue.have_mac || !ether_addr_equal(glue.mac, mac)) {
         bool was_up = glue.up;
@@ -5530,7 +5629,13 @@ static int glue_join_request(const u8 *ssid, size_t ssid_len, const u8 *bssid, c
         ret = -ENETDOWN;
         goto out;
     }
-    /* a new request ends the attempts to get the previous network back */
+    /* a new request ends any roam or reconnect in flight */
+    glue.roaming = false;
+    glue.roam_req_pending = false;
+    glue.roam_pending_scan = false;
+    glue.roam_scanned = false;
+    cancel_delayed_work(&glue.roam_work);
+    cancel_delayed_work(&glue.roam_mon_work);
     if (glue.rejoining) {
         struct ieee80211_hw *hw = glue_hw();
 
@@ -5687,6 +5792,8 @@ void rtw89_glue_leave(void)
         /* leaving is for good */
         glue_forget_network();
         cancel_delayed_work(&glue.rejoin_work);
+        cancel_delayed_work(&glue.roam_work);
+        cancel_delayed_work(&glue.roam_mon_work);
         hw = glue_hw();
         wiphy_lock(hw->wiphy);
         rtw89_mlme_disconnect(WLAN_REASON_DEAUTH_LEAVING);
@@ -5779,6 +5886,389 @@ void rtw89_glue_set_rejoin(bool on)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/*  Mesh Roaming (802.11k / 802.11v / 802.11r + RSSI + macOS ROAM)    */
+/* ------------------------------------------------------------------ */
+
+#define GLUE_ROAM_HYST_DB       10
+#define GLUE_ROAM_COOLDOWN      (20 * HZ)
+#define GLUE_ROAM_SCAN_COOLDOWN (15 * HZ)
+#define GLUE_ROAM_FRESH_AGE     (20 * HZ)
+
+static bool glue_awdl_data_busy(void)
+{
+    bool busy = false;
+
+#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+    /* Leaf spinlock only: callers may already hold cmd_lock or wiphy_lock. */
+    if (glue.active && glue.probed) {
+        spin_lock(&owly_link_lock);
+        busy = owly_link_data_busy(&owly_link_state, glue_now_us());
+        spin_unlock(&owly_link_lock);
+    }
+#endif
+    return busy;
+}
+
+static bool glue_can_roam_from_mlme(bool disassoc_imminent)
+{
+    if (!glue.up || !glue.want.valid || !glue.want.proven || glue.roam_off || glue.roaming)
+        return false;
+    if (!disassoc_imminent && glue_awdl_data_busy())
+        return false;
+    return true;
+}
+
+/* Called under wiphy_lock from MLME 802.11v BTM Request handler: never take
+ * cmd_lock here; record target under bss_lock and run on glue.rejoin_wq. */
+static void glue_roam_from_mlme(const u8 bssid[ETH_ALEN], u16 freq, bool disassoc_imminent)
+{
+    (void)disassoc_imminent;
+    if (!glue.up || !glue.rejoin_wq)
+        return;
+    spin_lock(&glue.bss_lock);
+    memcpy(glue.roam_req_bssid, bssid, ETH_ALEN);
+    glue.roam_req_has_bssid = !is_zero_ether_addr(bssid);
+    glue.roam_req_freq = freq;
+    glue.roam_req_band = 0;
+    glue.roam_req_pending = true;
+    glue.roam_scanned = false;
+    spin_unlock(&glue.bss_lock);
+    queue_delayed_work(glue.rejoin_wq, &glue.roam_work, 0);
+}
+
+static bool glue_freq_matches_band(u16 freq, u8 band)
+{
+    if (band == 0)
+        return true;
+    if (band == 1)
+        return freq < 3000;
+    if (band == 2)
+        return freq >= 5000 && freq < 5925;
+    if (band == 3)
+        return freq >= 5925;
+    return true;
+}
+
+static void glue_roam_work(struct work_struct *work)
+{
+    static u8 ies[RTW89_GLUE_MAX_IES]; /* under cmd_lock */
+    struct rtw89_mlme_status st;
+    struct rtw89_mlme_bss target = {};
+    struct rtw89_glue_bss_entry *cur = NULL, *best = NULL;
+    u8 req_bssid[ETH_ALEN] = {};
+    bool explicit_req, has_bssid;
+    u16 req_freq;
+    u8 req_band;
+    int cur_rssi = -100;
+    unsigned int i;
+    int ret;
+
+    (void)work;
+    mutex_lock(&glue.cmd_lock);
+    if (!glue.up || !glue.want.valid || !glue.want.proven || glue.rejoining || glue.roaming)
+        goto out;
+    if (glue.roam_off)
+        goto out;
+
+    rtw89_mlme_get_status(&st);
+    if (st.state != RTW89_MLME_CONNECTED)
+        goto out;
+
+    spin_lock(&glue.bss_lock);
+    explicit_req = glue.roam_req_pending;
+    has_bssid = glue.roam_req_has_bssid;
+    memcpy(req_bssid, glue.roam_req_bssid, ETH_ALEN);
+    req_freq = glue.roam_req_freq;
+    req_band = glue.roam_req_band;
+    glue.roam_req_pending = false;
+    glue.roam_req_has_bssid = false;
+    glue.roam_req_freq = 0;
+    glue.roam_req_band = 0;
+
+    for (i = 0; i < glue.n_bss; i++) {
+        if (ether_addr_equal(glue.bss[i].pub.bssid, st.bssid)) {
+            cur = &glue.bss[i];
+            cur_rssi = st.signal ? st.signal : cur->pub.signal;
+            break;
+        }
+    }
+    if (!cur && st.signal)
+        cur_rssi = st.signal;
+
+    for (i = 0; i < glue.n_bss; i++) {
+        struct rtw89_glue_bss_entry *e = &glue.bss[i];
+
+        if (e->pub.ssid_len != glue.want.ssid_len ||
+            memcmp(e->pub.ssid, glue.want.ssid, glue.want.ssid_len) ||
+            !e->ies_len || ether_addr_equal(e->pub.bssid, st.bssid))
+            continue;
+        if (cur && !glue_same_key(cur, e, glue.want.password_len > 0))
+            continue;
+        if (explicit_req) {
+            if (has_bssid && !ether_addr_equal(e->pub.bssid, req_bssid))
+                continue;
+            if (!has_bssid && req_freq && e->pub.freq != req_freq)
+                continue;
+            if (!has_bssid && !req_freq && req_band && !glue_freq_matches_band(e->pub.freq, req_band))
+                continue;
+        } else {
+            bool better_rssi = e->pub.signal >= cur_rssi + GLUE_ROAM_HYST_DB;
+            bool upgrade_5g = st.freq < 5000 && e->pub.freq >= 5000 &&
+                              e->pub.signal >= GLUE_PREFER_5G_MIN &&
+                              e->pub.signal + GLUE_PREFER_5G_BONUS > cur_rssi;
+
+            if (time_after(jiffies, e->last_seen + GLUE_ROAM_FRESH_AGE))
+                continue;
+            if (!better_rssi && !upgrade_5g)
+                continue;
+        }
+        if (!best || e->pub.signal > best->pub.signal)
+            best = e;
+    }
+
+    if (best) {
+        memcpy(target.bssid, best->pub.bssid, ETH_ALEN);
+        memcpy(target.ssid, glue.want.ssid, glue.want.ssid_len);
+        target.ssid_len = glue.want.ssid_len;
+        target.freq = best->pub.freq;
+        target.capability = best->pub.capability;
+        target.beacon_int = best->beacon_int;
+        memcpy(ies, best->ies, best->ies_len);
+        target.ies = ies;
+        target.ies_len = best->ies_len;
+    }
+    spin_unlock(&glue.bss_lock);
+
+    /* Explicit roam target not yet in BSS table: run at most one fast directed scan. */
+    if (!best && explicit_req && !glue.roam_scanned && !glue.scanning &&
+        time_after(jiffies, glue.last_roam_scan + 3 * HZ)) {
+        u16 freqs[16];
+        unsigned int n_freqs = 0;
+
+        if (req_freq) {
+            freqs[n_freqs++] = req_freq;
+        } else {
+            wiphy_lock(glue_hw()->wiphy);
+            n_freqs = rtw89_mlme_neighbor_freqs(freqs, ARRAY_SIZE(freqs));
+            wiphy_unlock(glue_hw()->wiphy);
+        }
+        spin_lock(&glue.bss_lock);
+        memcpy(glue.roam_req_bssid, req_bssid, ETH_ALEN);
+        glue.roam_req_has_bssid = has_bssid;
+        glue.roam_req_freq = req_freq;
+        glue.roam_req_band = req_band;
+        glue.roam_req_pending = true;
+        spin_unlock(&glue.bss_lock);
+        glue.last_roam_scan = jiffies;
+        glue.roam_scanned = true;
+        glue.roam_pending_scan = true;
+        if (glue_scan_locked(glue.want.ssid, glue.want.ssid_len,
+                             n_freqs ? freqs : NULL, n_freqs)) {
+            glue.roam_pending_scan = false;
+            glue.roam_req_pending = false;
+            glue.roam_scanned = false;
+        }
+        goto out;
+    }
+    glue.roam_scanned = false;
+
+    if (!best)
+        goto out;
+
+    if (glue.scanning) {
+        struct ieee80211_hw *hw = glue_hw();
+        struct rtw89_m80211_local *local = hw_to_local(hw);
+
+        wiphy_lock(hw->wiphy);
+        if (glue.scanning && local->ops->cancel_hw_scan)
+            local->ops->cancel_hw_scan(hw, glue.vif);
+        wiphy_unlock(hw->wiphy);
+        for (i = 0; i < 30 && glue.scanning; i++)
+            msleep(20);
+    }
+
+    glue.roaming = true;
+    glue.roam_started = jiffies;
+    wiphy_lock(glue_hw()->wiphy);
+    ret = rtw89_mlme_roam(&target,
+                          glue.want.have_pmk ? glue.want.pmk : NULL,
+                          glue.want.password, glue.want.password_len);
+    wiphy_unlock(glue_hw()->wiphy);
+    if (ret) {
+        IOLog("[rtw89] roam start failed: %d\n", ret);
+        glue.roaming = false;
+        rtw89_mlme_get_status(&st);
+        if (st.state == RTW89_MLME_IDLE && !glue.rejoin_off) {
+            glue.rejoining = true;
+            glue.rejoin_scanned = false;
+            glue_rejoin_schedule();
+        }
+    }
+out:
+    mutex_unlock(&glue.cmd_lock);
+}
+
+static void glue_roam_mon_work(struct work_struct *work)
+{
+    struct rtw89_mlme_status st;
+    int cur_rssi = 0;
+    bool have_candidate = false, has_sibling = false;
+    u16 sibling_freqs[16];
+    unsigned int n_sibling_freqs = 0, i;
+
+    (void)work;
+    mutex_lock(&glue.cmd_lock);
+    if (!glue.up || !glue.want.valid || !glue.want.proven || glue.roam_off)
+        goto out;
+    rtw89_mlme_get_status(&st);
+    if (st.state != RTW89_MLME_CONNECTED)
+        goto out;
+
+    if (!glue.roaming && !glue.rejoining && !glue.scanning && !glue_awdl_data_busy() &&
+        (!glue.last_roam || time_after(jiffies, glue.last_roam + GLUE_ROAM_COOLDOWN))) {
+        spin_lock(&glue.bss_lock);
+        cur_rssi = st.signal;
+        if (!cur_rssi) {
+            for (i = 0; i < glue.n_bss; i++) {
+                if (ether_addr_equal(glue.bss[i].pub.bssid, st.bssid)) {
+                    cur_rssi = glue.bss[i].pub.signal;
+                    break;
+                }
+            }
+        }
+        for (i = 0; i < glue.n_bss; i++) {
+            struct rtw89_glue_bss_entry *e = &glue.bss[i];
+
+            if (e->pub.ssid_len != glue.want.ssid_len ||
+                memcmp(e->pub.ssid, glue.want.ssid, glue.want.ssid_len) ||
+                !e->ies_len || ether_addr_equal(e->pub.bssid, st.bssid))
+                continue;
+            has_sibling = true;
+            if (e->pub.freq && n_sibling_freqs < ARRAY_SIZE(sibling_freqs)) {
+                bool dup = false;
+                for (unsigned int j = 0; j < n_sibling_freqs; j++)
+                    if (sibling_freqs[j] == e->pub.freq)
+                        dup = true;
+                if (!dup)
+                    sibling_freqs[n_sibling_freqs++] = e->pub.freq;
+            }
+            if (cur_rssi < 0 && cur_rssi < glue.roam_thresh &&
+                !time_after(jiffies, e->last_seen + GLUE_ROAM_FRESH_AGE) &&
+                (e->pub.signal >= cur_rssi + GLUE_ROAM_HYST_DB ||
+                 (st.freq < 5000 && e->pub.freq >= 5000 &&
+                  e->pub.signal >= GLUE_PREFER_5G_MIN &&
+                  e->pub.signal + GLUE_PREFER_5G_BONUS > cur_rssi))) {
+                have_candidate = true;
+            }
+        }
+        spin_unlock(&glue.bss_lock);
+
+        if (have_candidate) {
+            queue_delayed_work(glue.rejoin_wq, &glue.roam_work, 0);
+        } else if (cur_rssi < 0 && cur_rssi < glue.roam_thresh) {
+            /* Mesh / multi-AP ESS: fast targeted scan on known channels every 20s.
+             * Single-AP home router: gentle 120s backoff so zero latency stutter. */
+            const bool multi_ap = has_sibling || st.rrm_neighbors > 0;
+            const unsigned long scan_cd = multi_ap ? (20 * HZ) : (120 * HZ);
+
+            if (!glue.last_roam_scan || time_after(jiffies, glue.last_roam_scan + scan_cd)) {
+                u16 freqs[16];
+                unsigned int n_freqs;
+
+                wiphy_lock(glue_hw()->wiphy);
+                n_freqs = rtw89_mlme_neighbor_freqs(freqs, ARRAY_SIZE(freqs));
+                wiphy_unlock(glue_hw()->wiphy);
+                for (i = 0; i < n_sibling_freqs && n_freqs < ARRAY_SIZE(freqs); i++) {
+                    bool dup = false;
+                    for (unsigned int j = 0; j < n_freqs; j++)
+                        if (freqs[j] == sibling_freqs[i])
+                            dup = true;
+                    if (!dup)
+                        freqs[n_freqs++] = sibling_freqs[i];
+                }
+                glue.last_roam_scan = jiffies;
+                glue.roam_pending_scan = true;
+                if (glue_scan_locked(glue.want.ssid, glue.want.ssid_len,
+                                     n_freqs ? freqs : NULL, n_freqs))
+                    glue.roam_pending_scan = false;
+            }
+        }
+    }
+
+    if (glue.up && glue.rejoin_wq && !glue.roam_off)
+        queue_delayed_work(glue.rejoin_wq, &glue.roam_mon_work, 10 * HZ);
+out:
+    mutex_unlock(&glue.cmd_lock);
+}
+
+int rtw89_glue_roam(const uint8_t *bssid, uint8_t channel, uint8_t band)
+{
+    u16 freq = 0;
+
+    if (!glue.active || !glue.up)
+        return -ENETDOWN;
+    if (glue.roam_off)
+        return -EOPNOTSUPP;
+    if (!glue.want.valid || !glue.want.proven || !glue.rejoin_wq)
+        return -ENOLINK;
+    if (channel) {
+        enum nl80211_band b = band == 3 ? NL80211_BAND_6GHZ :
+                              (band == 2 || channel >= 32) ? NL80211_BAND_5GHZ :
+                              NL80211_BAND_2GHZ;
+        freq = (u16)ieee80211_channel_to_frequency(channel, b);
+    }
+    spin_lock(&glue.bss_lock);
+    if (bssid && !is_zero_ether_addr(bssid)) {
+        memcpy(glue.roam_req_bssid, bssid, ETH_ALEN);
+        glue.roam_req_has_bssid = true;
+    } else {
+        memset(glue.roam_req_bssid, 0, ETH_ALEN);
+        glue.roam_req_has_bssid = false;
+    }
+    glue.roam_req_freq = freq;
+    glue.roam_req_band = band;
+    glue.roam_req_pending = true;
+    glue.roam_scanned = false;
+    spin_unlock(&glue.bss_lock);
+    queue_delayed_work(glue.rejoin_wq, &glue.roam_work, 0);
+    return 0;
+}
+
+void rtw89_glue_set_roam_enabled(bool on)
+{
+    if (!glue.active)
+        return;
+    glue.roam_off = !on;
+    if (!on) {
+        glue.roam_req_pending = false;
+        glue.roam_pending_scan = false;
+        cancel_delayed_work(&glue.roam_work);
+        cancel_delayed_work(&glue.roam_mon_work);
+    } else if (glue.up && glue.rejoin_wq && glue.want.valid && glue.want.proven) {
+        queue_delayed_work(glue.rejoin_wq, &glue.roam_mon_work, 10 * HZ);
+    }
+}
+
+bool rtw89_glue_get_roam_enabled(void)
+{
+    return glue.active && !glue.roam_off;
+}
+
+void rtw89_glue_set_roam_thresh(int8_t dbm)
+{
+    if (dbm > -50)
+        dbm = -50;
+    if (dbm < -90)
+        dbm = -90;
+    glue.roam_thresh = dbm;
+}
+
+int8_t rtw89_glue_get_roam_thresh(void)
+{
+    return glue.roam_thresh ? glue.roam_thresh : -72;
+}
+
 void rtw89_glue_set_powersave(bool on)
 {
     struct ieee80211_hw *hw;
@@ -5844,6 +6334,12 @@ void rtw89_glue_link(struct rtw89_glue_link *link)
     rtw89_mlme_get_status(&st);
     link->rejoining = glue.rejoining;
     link->rejoin_tries = glue.rejoin_tries;
+    link->roaming = glue.roaming;
+    link->ft_active = st.ft_active;
+    link->roams = glue.roams;
+    link->roam_11k_neighbors = st.rrm_neighbors;
+    link->roam_11v_btms = st.btm_rx;
+    link->roam_11r_ft = st.ft_roams;
     link->beacons = st.beacons;
     link->beacon_losses = st.beacon_losses;
     link->beacon_updates = st.beacon_updates;
@@ -5884,7 +6380,9 @@ void rtw89_glue_link(struct rtw89_glue_link *link)
     if (st.state != RTW89_MLME_IDLE) {
         struct rtw89_glue_bss bss;
 
-        if (rtw89_glue_find_bss(st.bssid, &bss, NULL, 0, NULL, NULL))
+        if (st.signal)
+            link->signal = st.signal;
+        else if (rtw89_glue_find_bss(st.bssid, &bss, NULL, 0, NULL, NULL))
             link->signal = bss.signal;
     }
     link->width = st.width;

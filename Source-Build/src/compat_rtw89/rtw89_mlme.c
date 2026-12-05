@@ -23,6 +23,7 @@
 #include "rtw89_net80211.h"
 #include "rtw89_crypto.h"
 #include "rtw89_sae.h"
+#include "rtw89_roam.h"
 
 /* The address the chip answers to; see rtw89_core_wrap.c. */
 
@@ -40,8 +41,20 @@
 /* RSN key management suites, 00-0f-ac:<n> */
 #define AKM_8021X           1
 #define AKM_PSK             2
+#define AKM_FT_PSK          4
 #define AKM_PSK_SHA256      6
 #define AKM_SAE             8
+#define AKM_FT_SAE          9
+
+static inline bool mlme_akm_is_ft(u8 akm)
+{
+    return akm == AKM_FT_PSK || akm == AKM_FT_SAE;
+}
+
+static inline bool mlme_akm_is_sae(u8 akm)
+{
+    return akm == AKM_SAE || akm == AKM_FT_SAE;
+}
 
 #define WLAN_RSNX_CAPAB_SAE_H2E             5   /* RSNXE bit: hash-to-element */
 #define WLAN_EID_EXT_ANTI_CLOGGING_TOKEN    93  /* the token's container (H2E) */
@@ -175,9 +188,49 @@ static struct {
     bool csa_pending;                       /* the AP announced a channel switch */
     struct wiphy_delayed_work csa_work;
     u32 beacons, beacon_losses, beacon_updates, probe_acks;
+    int rssi_ewma;              /* fixed-point 8x dBm EWMA of connected AP beacons */
+    bool rssi_valid;
 
     void (*notify)(void);
     void (*tx_tap)(const u8 *frame, size_t len);
+    rtw89_mlme_roam_cb_t roam_cb;
+    rtw89_mlme_can_roam_cb_t can_roam_cb;
+
+    /* 802.11k / 802.11v / 802.11r Mesh Roaming */
+    bool reassoc;
+    u8 prev_bssid[ETH_ALEN];
+    bool ft_ota;                /* Over-the-Air 802.11r FT roam in progress */
+    bool ft_fallback;           /* initial FT join may fall back to non-FT AKM */
+    bool ft_ota_fallback;       /* FT roam may fall back to standard reassoc */
+    bool ft_disabled_bss;       /* skip FT for this BSS after a fallback */
+    bool ft_keep_cache;         /* preserve FT R0 cache across teardown during roam */
+    u8 ft_fallback_pmk[32];
+    bool ft_fallback_have_pmk;
+    u8 ft_fallback_pass[64];
+    u8 ft_fallback_pass_len;
+    struct {
+        bool valid;             /* PMK-R0 cached and ready for 802.11r roam */
+        bool initial_ftie;      /* initial AssocResp provided valid MDIE + FTIE */
+        u8 akm;                 /* AKM_FT_PSK or AKM_FT_SAE */
+        u8 ssid[IEEE80211_MAX_SSID_LEN];
+        u8 ssid_len;
+        u8 mdid[RTW89_FT_MDID_LEN];
+        u8 ft_capab;
+        u8 r0kh_id[RTW89_FT_R0KH_MAX_LEN];
+        u8 r0kh_len;
+        u8 r1kh_id[ETH_ALEN];
+        u8 pmk_r0[32];
+        u8 pmkr0_name[RTW89_FT_PMK_NAME_LEN];
+        u8 pmk_r1[32];
+        u8 pmkr1_name[RTW89_FT_PMK_NAME_LEN];
+        u8 target_mdie[5];      /* EID 54, len 3, MDID[2], ft_capab */
+        u8 auth_rsnie[2 + 20 + 2 + 16]; /* RSNIE with 1 PMKID */
+        u8 auth_rsnie_len;
+    } ft;
+    struct rtw89_roam_neighbor neighbors[RTW89_ROAM_MAX_NEIGHBORS];
+    unsigned int n_neighbors;
+    u8 rrm_dialog;
+    u32 rrm_rx, btm_rx, btm_accepted, ft_roams;
 
     struct sk_buff_head rxq;
     struct wiphy_work rx_work;
@@ -477,20 +530,45 @@ static int mlme_parse_rsn(const struct element *rsn)
  * does by default; and the RSN element for the association request, which
  * message 2 of the 4-way handshake repeats byte for byte.
  */
-static int mlme_choose_akm(bool sae, bool psk)
+static u8 mlme_build_rsn_ie(u8 akm, u16 own_caps, const u8 *pmkid16, u8 *ie)
+{
+    ie[0] = WLAN_EID_RSN;
+    ie[1] = pmkid16 ? 38 : 20;
+    ie[2] = 1;                                          /* version */
+    ie[3] = 0;
+    memcpy(ie + 4, "\x00\x0f\xac\x04", 4);              /* group cipher: CCMP */
+    memcpy(ie + 8, "\x01\x00\x00\x0f\xac\x04", 6);      /* pairwise: CCMP */
+    memcpy(ie + 14, "\x01\x00\x00\x0f\xac", 5);          /* one AKM */
+    ie[19] = akm;
+    put_unaligned_le16(own_caps, ie + 20);
+    if (pmkid16) {
+        put_unaligned_le16(1, ie + 22);                 /* PMKID count = 1 */
+        memcpy(ie + 24, pmkid16, 16);
+        return 40;
+    }
+    return 22;
+}
+
+static int mlme_choose_akm(bool sae, bool psk, bool allow_ft)
 {
     const u32 akms = mlme.ap_akms;
     const u16 caps = mlme.ap_rsn_caps;
-    u8 *ie = mlme.own_rsn_ie;
+    struct rtw89_ft_mdie mdie;
+    bool has_mdie = allow_ft && !mlme.ft_disabled_bss &&
+                    rtw89_ft_parse_mdie(mlme.bss.ies, mlme.bss.ies_len, &mdie);
     u16 own_caps = 0;
 
-    if (sae && (akms & BIT(AKM_SAE)))
+    if (has_mdie && sae && (akms & BIT(AKM_FT_SAE)))
+        mlme.akm = AKM_FT_SAE;
+    else if (sae && (akms & BIT(AKM_SAE)))
         mlme.akm = AKM_SAE;
+    else if (has_mdie && psk && (akms & BIT(AKM_FT_PSK)))
+        mlme.akm = AKM_FT_PSK;
     else if (psk && (akms & BIT(AKM_PSK)))
         mlme.akm = AKM_PSK;
     else if (psk && (akms & BIT(AKM_PSK_SHA256)))
         mlme.akm = AKM_PSK_SHA256;
-    else if (akms & BIT(AKM_SAE)) {
+    else if (akms & (BIT(AKM_SAE) | BIT(AKM_FT_SAE))) {
         mlme_info("the network is WPA3-only, and no password came for it");
         return -EOPNOTSUPP;
     } else {
@@ -505,19 +583,25 @@ static int mlme_choose_akm(bool sae, bool psk)
         return -EOPNOTSUPP;
     }
     if (mlme.mfp)
-        own_caps = RSN_CAP_MFPC | (mlme.akm == AKM_SAE ? RSN_CAP_MFPR : 0);
-    mlme.key_ver = mlme.akm == AKM_PSK ? 2 : mlme.akm == AKM_PSK_SHA256 ? 3 : 0;
+        own_caps = RSN_CAP_MFPC | (mlme_akm_is_sae(mlme.akm) ? RSN_CAP_MFPR : 0);
+    /* Key descriptor version: PSK=2 (HMAC-SHA1), PSK-SHA256/FT-PSK=3 (AES-CMAC),
+     * SAE/FT-SAE=0 (AKM-specific, AES-CMAC). */
+    mlme.key_ver = mlme.akm == AKM_PSK ? 2 :
+                   (mlme.akm == AKM_PSK_SHA256 || mlme.akm == AKM_FT_PSK) ? 3 : 0;
 
-    ie[0] = WLAN_EID_RSN;
-    ie[1] = 20;
-    ie[2] = 1;                                          /* version */
-    ie[3] = 0;
-    memcpy(ie + 4, "\x00\x0f\xac\x04", 4);              /* group cipher: CCMP */
-    memcpy(ie + 8, "\x01\x00\x00\x0f\xac\x04", 6);      /* pairwise: CCMP */
-    memcpy(ie + 14, "\x01\x00\x00\x0f\xac", 5);          /* one AKM */
-    ie[19] = mlme.akm;
-    put_unaligned_le16(own_caps, ie + 20);
-    mlme.own_rsn_len = 22;
+    mlme.own_rsn_len = mlme_build_rsn_ie(mlme.akm, own_caps, NULL, mlme.own_rsn_ie);
+    if (mlme_akm_is_ft(mlme.akm) && has_mdie) {
+        mlme.ft.target_mdie[0] = WLAN_EID_MOBILITY_DOMAIN;
+        mlme.ft.target_mdie[1] = 3;
+        mlme.ft.target_mdie[2] = mdie.mdid[0];
+        mlme.ft.target_mdie[3] = mdie.mdid[1];
+        mlme.ft.target_mdie[4] = mdie.ft_capab;
+        if (!mlme.ft_ota) {
+            memcpy(mlme.ft.mdid, mdie.mdid, RTW89_FT_MDID_LEN);
+            mlme.ft.ft_capab = mdie.ft_capab;
+            mlme.ft.initial_ftie = false;
+        }
+    }
     return 0;
 }
 
@@ -906,6 +990,8 @@ static void mlme_teardown(u16 deauth_reason)
     mlme.csa_pending = false;
     mlme.beacon_hash_valid = false;
     mlme.beacon_def_valid = false;
+    mlme.rssi_valid = false;
+    mlme.rssi_ewma = 0;
 
     /* no more data in either direction, and nothing left queued for the AP */
     rtw89_data_detach();
@@ -941,6 +1027,19 @@ static void mlme_teardown(u16 deauth_reason)
     mlme.sa_query_pending = false;
     mlme.mgmt_rx_pn_valid = false;
     mlme.mfp = false;
+    mlme.reassoc = false;
+    mlme.ft_ota = false;
+    mlme.ft_fallback = false;
+    mlme.ft_ota_fallback = false;
+    mlme.ft_disabled_bss = false;
+    memset(mlme.ft_fallback_pmk, 0, sizeof(mlme.ft_fallback_pmk));
+    mlme.ft_fallback_have_pmk = false;
+    memset(mlme.ft_fallback_pass, 0, sizeof(mlme.ft_fallback_pass));
+    mlme.ft_fallback_pass_len = 0;
+    if (!mlme.ft_keep_cache) {
+        memset(&mlme.ft, 0, sizeof(mlme.ft));
+        mlme.n_neighbors = 0;
+    }
 
     if (mlme.sta) {
         /* sta_info_flush(): one state at a time, down to "does not exist" */
@@ -1023,24 +1122,44 @@ static void mlme_send_auth(void)
     if (!skb)
         return;
     mgmt = mlme_mgmt_header(skb, IEEE80211_STYPE_AUTH, len);
-    mgmt->u.auth.auth_alg = cpu_to_le16(mlme.sae ? WLAN_AUTH_SAE : WLAN_AUTH_OPEN);
-    mgmt->u.auth.auth_transaction = cpu_to_le16(mlme.sae && mlme.sae_confirm_sent ? 2 : 1);
-    /* an H2E commit says so in its status */
-    mgmt->u.auth.status_code = cpu_to_le16(mlme.sae && mlme.sae_h2e && !mlme.sae_confirm_sent ?
-                                           WLAN_STATUS_SAE_HASH_TO_ELEMENT : 0);
-    if (mlme.sae) {
-        u8 *body = skb_tail_pointer(skb);
+    if (mlme.ft_ota) {
+        /* IEEE 802.11-2020 13.2.2 Frame 1: Over-the-Air FT Auth Request
+         * carries RSNIE(PMKR0Name) + MDIE + FTIE(SNonce, R0KH-ID). */
+        u8 *ftie;
+        size_t ftie_payload = RTW89_FT_IE_FIXED_LEN + 2u + mlme.ft.r0kh_len;
 
-        n = mlme.sae_confirm_sent ?
-            rtw89_sae_write_confirm(mlme.sae, body, 512) :
-            rtw89_sae_write_commit(mlme.sae, mlme.sae_token_len ? mlme.sae_token : NULL,
-                                   mlme.sae_token_len, body, 512);
-        if (n < 0) {
-            kfree_skb(skb);
-            mlme_fail(-ENOMEM, "could not write the SAE message");
-            return;
+        mgmt->u.auth.auth_alg = cpu_to_le16(WLAN_AUTH_FT);
+        mgmt->u.auth.auth_transaction = cpu_to_le16(1);
+        mgmt->u.auth.status_code = 0;
+        skb_put_data(skb, mlme.ft.auth_rsnie, mlme.ft.auth_rsnie_len);
+        skb_put_data(skb, mlme.ft.target_mdie, sizeof(mlme.ft.target_mdie));
+        ftie = skb_put_zero(skb, 2u + ftie_payload);
+        ftie[0] = WLAN_EID_FAST_BSS_TRANSITION;
+        ftie[1] = (u8)ftie_payload;
+        memcpy(ftie + 2u + 50u, mlme.snonce, 32u);
+        ftie[2u + RTW89_FT_IE_FIXED_LEN] = RTW89_FTIE_SUBELEM_R0KH_ID;
+        ftie[2u + RTW89_FT_IE_FIXED_LEN + 1u] = mlme.ft.r0kh_len;
+        memcpy(ftie + 2u + RTW89_FT_IE_FIXED_LEN + 2u, mlme.ft.r0kh_id, mlme.ft.r0kh_len);
+    } else {
+        mgmt->u.auth.auth_alg = cpu_to_le16(mlme.sae ? WLAN_AUTH_SAE : WLAN_AUTH_OPEN);
+        mgmt->u.auth.auth_transaction = cpu_to_le16(mlme.sae && mlme.sae_confirm_sent ? 2 : 1);
+        /* an H2E commit says so in its status */
+        mgmt->u.auth.status_code = cpu_to_le16(mlme.sae && mlme.sae_h2e && !mlme.sae_confirm_sent ?
+                                               WLAN_STATUS_SAE_HASH_TO_ELEMENT : 0);
+        if (mlme.sae) {
+            u8 *body = skb_tail_pointer(skb);
+
+            n = mlme.sae_confirm_sent ?
+                rtw89_sae_write_confirm(mlme.sae, body, 512) :
+                rtw89_sae_write_commit(mlme.sae, mlme.sae_token_len ? mlme.sae_token : NULL,
+                                       mlme.sae_token_len, body, 512);
+            if (n < 0) {
+                kfree_skb(skb);
+                mlme_fail(-ENOMEM, "could not write the SAE message");
+                return;
+            }
+            skb_put(skb, n);
         }
-        skb_put(skb, n);
     }
     mlme_tx_mgmt(skb);
 
@@ -1102,7 +1221,7 @@ static int mlme_sae_start(bool h2e)
  */
 static bool mlme_sae_fall_back(const char *why)
 {
-    if (!mlme.sae || !mlme.sae_fallback || mlme_choose_akm(false, true))
+    if (!mlme.sae || !mlme.sae_fallback || mlme_choose_akm(false, true, false))
         return false;
     mlme_info("%s: joining with WPA2 instead", why);
     rtw89_sae_end(mlme.sae);
@@ -1113,6 +1232,64 @@ static bool mlme_sae_fall_back(const char *why)
     mlme.have_pmk = true;
     mlme.tries = 0;
     wiphy_delayed_work_cancel(mlme.hw->wiphy, &mlme.timeout_work);
+    mlme_send_auth();
+    return true;
+}
+
+/* Fall back from 802.11r FT (either initial association or Over-the-Air roam)
+ * to standard non-FT authentication on the same target AP without tearing down
+ * the channel context. */
+static bool mlme_ft_fall_back(const char *why)
+{
+    bool have_pass = mlme.ft_fallback_pass_len > 0;
+    bool have_pmk = mlme.ft_fallback_have_pmk;
+
+    if (mlme.ft_ota) {
+        if (!mlme.ft_ota_fallback)
+            return false;
+    } else {
+        if (!mlme.ft_fallback)
+            return false;
+    }
+
+    mlme.ft_ota = false;
+    mlme.ft_ota_fallback = false;
+    mlme.ft_fallback = false;
+    mlme.ft_disabled_bss = true;
+    mlme.ft.initial_ftie = false;
+    mlme.ptk_valid = false;
+    mlme.tptk_valid = false;
+    memset(&mlme.ptk, 0, sizeof(mlme.ptk));
+    memset(&mlme.tptk, 0, sizeof(mlme.tptk));
+
+    if (mlme_choose_akm(have_pass, have_pmk, false))
+        return false;
+
+    mlme_info("%s: falling back to non-FT authentication (AKM %u)", why, mlme.akm);
+    wiphy_delayed_work_cancel(mlme.hw->wiphy, &mlme.timeout_work);
+    while (mlme.sta && mlme.sta_state > IEEE80211_STA_NONE) {
+        if (mlme_sta_move(mlme.sta_state - 1))
+            return false;
+    }
+    rtw89_sae_end(mlme.sae);
+    mlme.sae = NULL;
+    mlme.sae_confirm_sent = false;
+    mlme.sae_token_len = 0;
+    mlme.own_rsnxe_len = 0;
+    mlme.have_pmk = false;
+    if (have_pmk)
+        memcpy(mlme.pmk, mlme.ft_fallback_pmk, sizeof(mlme.pmk));
+    if (mlme_akm_is_sae(mlme.akm)) {
+        memcpy(mlme.sae_password, mlme.ft_fallback_pass, mlme.ft_fallback_pass_len);
+        mlme.sae_password_len = mlme.ft_fallback_pass_len;
+        mlme.sae_fallback = have_pmk && (mlme.ap_akms & (BIT(AKM_PSK) | BIT(AKM_PSK_SHA256)));
+        if (mlme_sae_start(mlme_ap_h2e() || mlme.chan->band == NL80211_BAND_6GHZ))
+            return false;
+    } else {
+        mlme.have_pmk = true;
+    }
+    mlme.tries = 0;
+    mlme_set_state(RTW89_MLME_AUTHENTICATING);
     mlme_send_auth();
     return true;
 }
@@ -1676,15 +1853,26 @@ static void mlme_send_assoc(void)
     static const u8 wmm_info[] = {
         WLAN_EID_VENDOR_SPECIFIC, 7, 0x00, 0x50, 0xf2, 2, 0, 1, 0,
     };
+    static const u8 rrm_capab[] = {
+        WLAN_EID_RRM_ENABLED_CAPABILITIES, 5,
+        RTW89_RRM_CAPA0_NEIGHBOR_REPORT, 0, 0, 0, 0,
+    };
+    static const u8 ext_capab[] = {
+        WLAN_EID_EXT_CAPABILITY, 8,
+        0, 0, RTW89_EXT_CAPA3_BSS_TRANSITION, 0, 0, 0, 0, 0,
+    };
     struct ieee80211_he_cap_elem he_sent = {};
     struct ieee80211_mgmt *mgmt;
     struct sk_buff *skb;
     u32 ap_rates, ap_basic, rates;
-    u16 capab = WLAN_CAPABILITY_ESS;
+    u16 capab = WLAN_CAPABILITY_ESS | WLAN_CAPABILITY_RADIO_MEASURE;
     u8 *pos, *count;
     int i, n;
+    size_t hdr_len = mlme.reassoc ?
+        offsetof(struct ieee80211_mgmt, u.reassoc_req.variable) :
+        offsetof(struct ieee80211_mgmt, u.assoc_req.variable);
 
-    skb = mlme_alloc_frame(offsetof(struct ieee80211_mgmt, u.assoc_req.variable) + 512);
+    skb = mlme_alloc_frame(hdr_len + 640);
     if (!skb)
         return;
 
@@ -1693,10 +1881,16 @@ static void mlme_send_assoc(void)
     if (mlme.bss.capability & WLAN_CAPABILITY_PRIVACY)
         capab |= WLAN_CAPABILITY_PRIVACY;
 
-    mgmt = mlme_mgmt_header(skb, IEEE80211_STYPE_ASSOC_REQ,
-                            offsetof(struct ieee80211_mgmt, u.assoc_req.variable));
-    mgmt->u.assoc_req.capab_info = cpu_to_le16(capab);
-    mgmt->u.assoc_req.listen_interval = cpu_to_le16(mlme.hw->conf.listen_interval);
+    mgmt = mlme_mgmt_header(skb, mlme.reassoc ? IEEE80211_STYPE_REASSOC_REQ :
+                            IEEE80211_STYPE_ASSOC_REQ, hdr_len);
+    if (mlme.reassoc) {
+        mgmt->u.reassoc_req.capab_info = cpu_to_le16(capab);
+        mgmt->u.reassoc_req.listen_interval = cpu_to_le16(mlme.hw->conf.listen_interval);
+        memcpy(mgmt->u.reassoc_req.current_ap, mlme.prev_bssid, ETH_ALEN);
+    } else {
+        mgmt->u.assoc_req.capab_info = cpu_to_le16(capab);
+        mgmt->u.assoc_req.listen_interval = cpu_to_le16(mlme.hw->conf.listen_interval);
+    }
 
     /* SSID */
     pos = skb_put(skb, 2 + mlme.bss.ssid_len);
@@ -1725,13 +1919,58 @@ static void mlme_send_assoc(void)
     }
     *count = n > 8 ? n - 8 : n;
 
-    /* RSN: WPA2-PSK with CCMP for both pairwise and group */
-    if (mlme.rsn && mlme.external)
-        skb_put_data(skb, mlme.ext_rsn_ie, mlme.ext_rsn_len);
-    else if (mlme.rsn)
-        skb_put_data(skb, mlme.own_rsn_ie, mlme.own_rsn_len);
-    if (mlme.rsn && !mlme.external && mlme.own_rsnxe_len)
-        skb_put_data(skb, mlme.own_rsnxe, mlme.own_rsnxe_len);
+    /* 802.11k Radio Measurement capabilities */
+    skb_put_data(skb, rrm_capab, sizeof(rrm_capab));
+
+    /* RSN (+ 802.11r MDIE / FTIE) */
+    if (mlme.ft_ota) {
+        /* IEEE 802.11-2020 13.2.2 Frame 3: ReassocReq carries
+         * RSNIE(PMKR1Name) + MDIE + FTIE(MIC over trans_seq_num=5). */
+        u16 own_caps = mlme.mfp ? (RSN_CAP_MFPC | (mlme_akm_is_sae(mlme.akm) ? RSN_CAP_MFPR : 0)) : 0;
+        size_t ftie_payload = RTW89_FT_IE_FIXED_LEN + (2u + ETH_ALEN) + (2u + mlme.ft.r0kh_len);
+        const bool with_rsnxe = mlme.own_rsnxe_len > 0;
+        u8 *rsn_pos, *md_pos, *ft_pos;
+
+        mlme.ft.auth_rsnie_len = mlme_build_rsn_ie(mlme.akm, own_caps,
+                                                   mlme.ft.pmkr1_name, mlme.ft.auth_rsnie);
+        rsn_pos = skb_put(skb, mlme.ft.auth_rsnie_len);
+        memcpy(rsn_pos, mlme.ft.auth_rsnie, mlme.ft.auth_rsnie_len);
+        md_pos = skb_put(skb, sizeof(mlme.ft.target_mdie));
+        memcpy(md_pos, mlme.ft.target_mdie, sizeof(mlme.ft.target_mdie));
+        ft_pos = skb_put_zero(skb, 2u + ftie_payload);
+        ft_pos[0] = WLAN_EID_FAST_BSS_TRANSITION;
+        ft_pos[1] = (u8)ftie_payload;
+        ft_pos[2] = with_rsnxe ? 0x01u : 0u;    /* MIC Control: bit 0 = RSNXE Used */
+        ft_pos[3] = with_rsnxe ? 4u : 3u;       /* Element count: RSNIE + MDIE + FTIE [+ RSNXE] */
+        memcpy(ft_pos + 2u + 18u, mlme.anonce, 32u);
+        memcpy(ft_pos + 2u + 50u, mlme.snonce, 32u);
+        /* Subelement 1: R1KH-ID (6 bytes) */
+        ft_pos[2u + RTW89_FT_IE_FIXED_LEN] = RTW89_FTIE_SUBELEM_R1KH_ID;
+        ft_pos[2u + RTW89_FT_IE_FIXED_LEN + 1u] = ETH_ALEN;
+        memcpy(ft_pos + 2u + RTW89_FT_IE_FIXED_LEN + 2u, mlme.ft.r1kh_id, ETH_ALEN);
+        /* Subelement 3: R0KH-ID */
+        ft_pos[2u + RTW89_FT_IE_FIXED_LEN + 8u] = RTW89_FTIE_SUBELEM_R0KH_ID;
+        ft_pos[2u + RTW89_FT_IE_FIXED_LEN + 9u] = mlme.ft.r0kh_len;
+        memcpy(ft_pos + 2u + RTW89_FT_IE_FIXED_LEN + 10u, mlme.ft.r0kh_id, mlme.ft.r0kh_len);
+        if (with_rsnxe)
+            skb_put_data(skb, mlme.own_rsnxe, mlme.own_rsnxe_len);
+        rtw89_ft_compute_mic(mlme.ptk.kck, mlme.vif->addr, mlme.bss.bssid, 5u,
+                             rsn_pos, mlme.ft.auth_rsnie_len,
+                             md_pos, sizeof(mlme.ft.target_mdie),
+                             ft_pos, 2u + ftie_payload,
+                             with_rsnxe ? mlme.own_rsnxe : NULL,
+                             with_rsnxe ? mlme.own_rsnxe_len : 0,
+                             ft_pos + 4u);
+    } else {
+        if (mlme.rsn && mlme.external)
+            skb_put_data(skb, mlme.ext_rsn_ie, mlme.ext_rsn_len);
+        else if (mlme.rsn)
+            skb_put_data(skb, mlme.own_rsn_ie, mlme.own_rsn_len);
+        if (mlme.rsn && !mlme.external && mlme.own_rsnxe_len)
+            skb_put_data(skb, mlme.own_rsnxe, mlme.own_rsnxe_len);
+        if (mlme.rsn && !mlme.external && mlme_akm_is_ft(mlme.akm))
+            skb_put_data(skb, mlme.ft.target_mdie, sizeof(mlme.ft.target_mdie));
+    }
 
     if (mlme.ht) {
         struct ieee80211_sta_ht_cap own;
@@ -1798,6 +2037,9 @@ static void mlme_send_assoc(void)
     }
     if (mlme.eht)
         mlme_put_eht_cap(skb, &he_sent);
+
+    /* 802.11v WNM BSS Transition Management capability */
+    skb_put_data(skb, ext_capab, sizeof(ext_capab));
 
     if (mlme.wmm)
         skb_put_data(skb, wmm_info, sizeof(wmm_info));
@@ -2324,8 +2566,71 @@ static void mlme_rx_assoc_resp(const struct ieee80211_mgmt *mgmt, size_t len)
         return;
     }
     if (status != WLAN_STATUS_SUCCESS) {
+        if (mlme_ft_fall_back("the AP refused FT association"))
+            return;
         mlme_fail(-1000 - status, "the AP refused the association");
         return;
+    }
+
+    /* 802.11r Fast BSS Transition response checks (before committing driver state). */
+    bool ft_ota_keys = false;
+    int ft_gtk_idx = -1;
+    u8 ft_gtk[WLAN_KEY_LEN_CCMP];
+    u64 ft_gtk_rsc = 0;
+
+    if (mlme.ft_ota) {
+        const struct element *rsn_elem = mlme_find_elem(WLAN_EID_RSN, ies, ies_len);
+        const struct element *md_elem = mlme_find_elem(WLAN_EID_MOBILITY_DOMAIN, ies, ies_len);
+        const struct element *rsnx_elem = mlme_find_elem(WLAN_EID_RSNX, ies, ies_len);
+        struct rtw89_ft_mdie resp_mdie;
+        struct rtw89_ft_ie resp_ftie;
+        u8 calc_mic[16];
+
+        if (!rsn_elem || !md_elem || md_elem->datalen != 3 ||
+            !rtw89_ft_parse_mdie(ies, ies_len, &resp_mdie) ||
+            memcmp(resp_mdie.mdid, mlme.ft.mdid, RTW89_FT_MDID_LEN) ||
+            !rtw89_ft_parse_ftie(ies, ies_len, &resp_ftie) ||
+            !resp_ftie.has_r1kh || memcmp(resp_ftie.r1kh_id, mlme.ft.r1kh_id, ETH_ALEN) ||
+            memcmp(resp_ftie.anonce, mlme.anonce, 32) ||
+            memcmp(resp_ftie.snonce, mlme.snonce, 32) ||
+            !rtw89_ft_compute_mic(mlme.ptk.kck, mlme.vif->addr, mlme.bss.bssid, 6u,
+                                  (const u8 *)rsn_elem, (size_t)rsn_elem->datalen + 2u,
+                                  (const u8 *)md_elem, (size_t)md_elem->datalen + 2u,
+                                  resp_ftie.raw, resp_ftie.raw_len,
+                                  rsnx_elem ? (const u8 *)rsnx_elem : NULL,
+                                  rsnx_elem ? (size_t)rsnx_elem->datalen + 2u : 0,
+                                  calc_mic) ||
+            !rtw89_crypto_equal(calc_mic, resp_ftie.mic, 16u)) {
+            if (!mlme_ft_fall_back("802.11r FT ReassocResp validation/MIC failed"))
+                mlme_fail(-EPROTO, "802.11r FT ReassocResp validation/MIC failed");
+            return;
+        }
+        if (resp_ftie.gtk_sub) {
+            if (!rtw89_ft_unwrap_gtk(mlme.ptk.kek, resp_ftie.gtk_sub, resp_ftie.gtk_sub_len,
+                                     &ft_gtk_idx, ft_gtk, &ft_gtk_rsc)) {
+                if (!mlme_ft_fall_back("802.11r FT GTK unwrap failed"))
+                    mlme_fail(-EPROTO, "802.11r FT GTK unwrap failed");
+                return;
+            }
+        }
+        ft_ota_keys = true;
+    } else if (mlme.rsn && !mlme.external && mlme_akm_is_ft(mlme.akm)) {
+        struct rtw89_ft_mdie resp_mdie;
+        struct rtw89_ft_ie resp_ftie;
+
+        if (!rtw89_ft_parse_mdie(ies, ies_len, &resp_mdie) ||
+            memcmp(resp_mdie.mdid, mlme.ft.mdid, RTW89_FT_MDID_LEN) ||
+            !rtw89_ft_parse_ftie(ies, ies_len, &resp_ftie) ||
+            !resp_ftie.has_r1kh || !resp_ftie.r0kh_len) {
+            if (mlme_ft_fall_back("AP omitted valid 802.11r FTIE in AssocResp"))
+                return;
+            mlme_fail(-EPROTO, "AP omitted valid 802.11r FTIE in AssocResp");
+            return;
+        }
+        memcpy(mlme.ft.r1kh_id, resp_ftie.r1kh_id, ETH_ALEN);
+        memcpy(mlme.ft.r0kh_id, resp_ftie.r0kh_id, resp_ftie.r0kh_len);
+        mlme.ft.r0kh_len = resp_ftie.r0kh_len;
+        mlme.ft.initial_ftie = true;
     }
 
     /* ieee80211_assoc_config_link(): the station entry for the AP */
@@ -2393,13 +2698,32 @@ static void mlme_rx_assoc_resp(const struct ieee80211_mgmt *mgmt, size_t len)
     }
     mlme_conf_tx(wmm, (const void *)mu_edca);
 
-    /* ieee80211_assoc_success(): the station is associated; without RSN it
-     * may pass data straight away */
+    /* ieee80211_assoc_success(): the station is associated; without RSN (or
+     * after an 802.11r Over-the-Air FT ReassocResp) it may pass data straight away */
     if (mlme_sta_move(IEEE80211_STA_ASSOC)) {
+        memset(ft_gtk, 0, sizeof(ft_gtk));
         mlme_fail(-EIO, "association failed in the driver");
         return;
     }
-    if (!mlme.rsn && mlme_sta_move(IEEE80211_STA_AUTHORIZED)) {
+    if (ft_ota_keys) {
+        if (mlme_key_install(&mlme.ptk_conf, mlme.sta, mlme.ptk.tk, 0)) {
+            memset(ft_gtk, 0, sizeof(ft_gtk));
+            mlme_fail(-EIO, "the driver refused the FT pairwise key");
+            return;
+        }
+        rtw89_data_set_rx_key(-1, true, 0);
+        rtw89_data_set_tx_key(mlme.ptk_conf);
+        if (ft_gtk_idx >= 0 && mlme_gtk_install(ft_gtk_idx, ft_gtk, ft_gtk_rsc)) {
+            memset(ft_gtk, 0, sizeof(ft_gtk));
+            mlme_fail(-EIO, "the driver refused the FT group key");
+            return;
+        }
+        memset(ft_gtk, 0, sizeof(ft_gtk));
+        if (mlme_sta_move(IEEE80211_STA_AUTHORIZED)) {
+            mlme_fail(-EIO, "authorising the FT station failed in the driver");
+            return;
+        }
+    } else if (!mlme.rsn && mlme_sta_move(IEEE80211_STA_AUTHORIZED)) {
         mlme_fail(-EIO, "association failed in the driver");
         return;
     }
@@ -2418,6 +2742,20 @@ static void mlme_rx_assoc_resp(const struct ieee80211_mgmt *mgmt, size_t len)
         rtw89_cfg80211_country_ie(mlme.hw->wiphy, elem->data);
 
     mlme.last_error = 0;
+    mlme.reassoc = false;
+    if (ft_ota_keys) {
+        mlme.ft_ota = false;
+        mlme.ft_ota_fallback = false;
+        mlme.ft_roams++;
+        rtw89_data_authorize();
+        mlme_set_state(RTW89_MLME_CONNECTED);
+        mlme_bcn_mon_start();
+        mlme_info("802.11r FT roamed to %02x:%02x:%02x:%02x:%02x:%02x on %u MHz, AID %u (zero-EAPOL)",
+                  mlme.bss.bssid[0], mlme.bss.bssid[1], mlme.bss.bssid[2],
+                  mlme.bss.bssid[3], mlme.bss.bssid[4], mlme.bss.bssid[5],
+                  mlme.bss.freq, aid);
+        return;
+    }
     if (!mlme.rsn)
         rtw89_data_authorize();
     /* With an outside supplicant the link is up from here, so that its EAPOL
@@ -2561,6 +2899,40 @@ static void mlme_rx_auth(const struct ieee80211_mgmt *mgmt, size_t len)
     alg = le16_to_cpu(mgmt->u.auth.auth_alg);
     transaction = le16_to_cpu(mgmt->u.auth.auth_transaction);
     status = le16_to_cpu(mgmt->u.auth.status_code);
+    if (mlme.ft_ota) {
+        struct rtw89_ft_mdie mdie;
+        struct rtw89_ft_ie ftie;
+
+        if (alg != WLAN_AUTH_FT || transaction != 2)
+            return;
+        wiphy_delayed_work_cancel(mlme.hw->wiphy, &mlme.timeout_work);
+        if (status != WLAN_STATUS_SUCCESS) {
+            if (!mlme_ft_fall_back("the AP refused 802.11r FT authentication"))
+                mlme_fail(-1000 - status, "the AP refused 802.11r FT authentication");
+            return;
+        }
+        if (!rtw89_ft_parse_mdie(mgmt->u.auth.variable, len - fixed, &mdie) ||
+            memcmp(mdie.mdid, mlme.ft.mdid, RTW89_FT_MDID_LEN) ||
+            !rtw89_ft_parse_ftie(mgmt->u.auth.variable, len - fixed, &ftie) ||
+            !ftie.has_r1kh || ftie.r0kh_len != mlme.ft.r0kh_len ||
+            memcmp(ftie.r0kh_id, mlme.ft.r0kh_id, mlme.ft.r0kh_len) ||
+            memcmp(ftie.snonce, mlme.snonce, 32)) {
+            if (!mlme_ft_fall_back("802.11r FT Auth response invalid"))
+                mlme_fail(-EPROTO, "802.11r FT Auth response invalid");
+            return;
+        }
+        memcpy(mlme.anonce, ftie.anonce, 32);
+        memcpy(mlme.ft.r1kh_id, ftie.r1kh_id, ETH_ALEN);
+        rtw89_ft_derive_pmk_r1(mlme.ft.pmk_r0, mlme.ft.pmkr0_name,
+                               mlme.ft.r1kh_id, mlme.vif->addr,
+                               mlme.ft.pmk_r1, mlme.ft.pmkr1_name);
+        rtw89_ft_derive_ptk(mlme.ft.pmk_r1, mlme.snonce, mlme.anonce,
+                            mlme.bss.bssid, mlme.vif->addr,
+                            mlme.ptk.kck, mlme.ptk.kek, mlme.ptk.tk);
+        mlme.ptk_valid = true;
+        mlme_authenticated();
+        return;
+    }
     if (mlme.sae) {
         if (alg == WLAN_AUTH_SAE)
             mlme_rx_auth_sae(transaction, status, mgmt->u.auth.variable, len - fixed);
@@ -2686,6 +3058,20 @@ static void mlme_derive_ptk(void)
 {
     const u8 *aa = mlme.bss.bssid, *spa = mlme.vif->addr;
     u8 data[2 * ETH_ALEN + 64], out[48];
+
+    if (mlme_akm_is_ft(mlme.akm) && mlme.ft.initial_ftie) {
+        if (!rtw89_ft_derive_pmk_r0(mlme.pmk, mlme.bss.ssid, mlme.bss.ssid_len,
+                                    mlme.ft.mdid, mlme.ft.r0kh_id, mlme.ft.r0kh_len,
+                                    spa, mlme.ft.pmk_r0, mlme.ft.pmkr0_name))
+            return;
+        rtw89_ft_derive_pmk_r1(mlme.ft.pmk_r0, mlme.ft.pmkr0_name,
+                               mlme.ft.r1kh_id, spa,
+                               mlme.ft.pmk_r1, mlme.ft.pmkr1_name);
+        rtw89_ft_derive_ptk(mlme.ft.pmk_r1, mlme.snonce, mlme.anonce, aa, spa,
+                            mlme.tptk.kck, mlme.tptk.kek, mlme.tptk.tk);
+        mlme.tptk_valid = true;
+        return;
+    }
 
     if (memcmp(aa, spa, ETH_ALEN) < 0) {
         memcpy(data, aa, ETH_ALEN);
@@ -2836,13 +3222,30 @@ static void mlme_rx_eapol(const u8 *e, size_t len)
             mlme_send_eapol_key(&mlme.tptk, e[0], KEY_INFO_PAIRWISE, k + KEY_OFF_REPLAY,
                                 mlme.snonce, mlme.ext_rsn_ie, mlme.ext_rsn_len);
         else {
-            /* ... and the RSN extension element, when there was one */
-            u8 kd[sizeof(mlme.own_rsn_ie) + sizeof(mlme.own_rsnxe)];
+            /* ... and the RSN extension element + MDIE (for initial FT, with PMKR1Name
+             * in RSNIE per IEEE 802.11-2020 12.7.6.3 / wpa_supplicant), when present. */
+            u8 kd[sizeof(mlme.ft.auth_rsnie) + sizeof(mlme.own_rsnxe) + sizeof(mlme.ft.target_mdie)];
+            size_t kd_pos = 0;
 
-            memcpy(kd, mlme.own_rsn_ie, mlme.own_rsn_len);
-            memcpy(kd + mlme.own_rsn_len, mlme.own_rsnxe, mlme.own_rsnxe_len);
+            if (mlme_akm_is_ft(mlme.akm) && mlme.ft.initial_ftie) {
+                u16 own_caps = mlme.mfp ?
+                    (RSN_CAP_MFPC | (mlme_akm_is_sae(mlme.akm) ? RSN_CAP_MFPR : 0)) : 0;
+
+                kd_pos += mlme_build_rsn_ie(mlme.akm, own_caps, mlme.ft.pmkr1_name, kd);
+            } else {
+                memcpy(kd + kd_pos, mlme.own_rsn_ie, mlme.own_rsn_len);
+                kd_pos += mlme.own_rsn_len;
+            }
+            if (mlme.own_rsnxe_len) {
+                memcpy(kd + kd_pos, mlme.own_rsnxe, mlme.own_rsnxe_len);
+                kd_pos += mlme.own_rsnxe_len;
+            }
+            if (mlme_akm_is_ft(mlme.akm)) {
+                memcpy(kd + kd_pos, mlme.ft.target_mdie, sizeof(mlme.ft.target_mdie));
+                kd_pos += sizeof(mlme.ft.target_mdie);
+            }
             mlme_send_eapol_key(&mlme.tptk, e[0], KEY_INFO_PAIRWISE, k + KEY_OFF_REPLAY,
-                                mlme.snonce, kd, mlme.own_rsn_len + mlme.own_rsnxe_len);
+                                mlme.snonce, kd, kd_pos);
         }
         return;
     }
@@ -2912,10 +3315,18 @@ static void mlme_rx_eapol(const u8 *e, size_t len)
                 goto out;
             }
             wiphy_delayed_work_cancel(mlme.hw->wiphy, &mlme.timeout_work);
+            if (mlme_akm_is_ft(mlme.akm) && mlme.ft.initial_ftie) {
+                mlme.ft.akm = mlme.akm;
+                memcpy(mlme.ft.ssid, mlme.bss.ssid, mlme.bss.ssid_len);
+                mlme.ft.ssid_len = mlme.bss.ssid_len;
+                mlme.ft.valid = true;
+                mlme_info("802.11r FT mobility domain active (MDID %02x%02x, AKM %u)",
+                          mlme.ft.mdid[0], mlme.ft.mdid[1], mlme.akm);
+            }
             rtw89_data_authorize();
             mlme_set_state(RTW89_MLME_CONNECTED);
             mlme_info("%s handshake complete: keys installed, connected%s",
-                      mlme.akm == AKM_SAE ? "WPA3" : "WPA2",
+                      mlme_akm_is_sae(mlme.akm) ? "WPA3" : "WPA2",
                       mlme.mfp ? ", management frames protected" : "");
         }
     } else {
@@ -3358,12 +3769,197 @@ static void mlme_sa_query_work(struct wiphy *wiphy, struct wiphy_work *work)
     mlme_teardown(0);
 }
 
+/* ------------------------------------------------------------------ */
+/*  802.11k Radio Measurement & 802.11v WNM BSS Transition Management  */
+/* ------------------------------------------------------------------ */
+
+void rtw89_mlme_set_roam_hooks(rtw89_mlme_roam_cb_t roam_cb, rtw89_mlme_can_roam_cb_t can_roam_cb)
+{
+    mlme.roam_cb = roam_cb;
+    mlme.can_roam_cb = can_roam_cb;
+}
+
+static void mlme_merge_neighbors(const struct rtw89_roam_neighbor *list, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        bool found = false;
+
+        if (!list[i].freq || ether_addr_equal(list[i].bssid, mlme.bss.bssid))
+            continue;
+        for (unsigned int j = 0; j < mlme.n_neighbors; j++) {
+            if (ether_addr_equal(mlme.neighbors[j].bssid, list[i].bssid)) {
+                mlme.neighbors[j] = list[i];
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            if (mlme.n_neighbors < RTW89_ROAM_MAX_NEIGHBORS) {
+                mlme.neighbors[mlme.n_neighbors++] = list[i];
+            } else {
+                mlme.neighbors[RTW89_ROAM_MAX_NEIGHBORS - 1] = list[i];
+            }
+        }
+    }
+}
+
+void rtw89_mlme_request_neighbors(void)
+{
+    const size_t base_len = offsetof(struct ieee80211_mgmt, u.action) + 3;
+    struct ieee80211_mgmt *mgmt;
+    struct sk_buff *skb;
+    u8 *p;
+
+    if (!mlme.running || mlme.state != RTW89_MLME_CONNECTED)
+        return;
+    if (!(mlme.bss.capability & WLAN_CAPABILITY_RADIO_MEASURE))
+        return;
+    skb = mlme_alloc_frame(base_len + 2 + mlme.bss.ssid_len);
+    if (!skb)
+        return;
+    if (!++mlme.rrm_dialog)
+        mlme.rrm_dialog = 1;
+    mgmt = mlme_mgmt_header(skb, IEEE80211_STYPE_ACTION, base_len);
+    p = (u8 *)&mgmt->u.action;
+    p[0] = WLAN_CATEGORY_RADIO_MEASUREMENT;
+    p[1] = RTW89_RRM_ACTION_NEIGHBOR_REQ;
+    p[2] = mlme.rrm_dialog;
+    if (mlme.bss.ssid_len) {
+        u8 *ie = skb_put(skb, 2 + mlme.bss.ssid_len);
+
+        ie[0] = WLAN_EID_SSID;
+        ie[1] = mlme.bss.ssid_len;
+        memcpy(ie + 2, mlme.bss.ssid, mlme.bss.ssid_len);
+    }
+    mlme_tx_mgmt(skb);
+}
+
+unsigned int rtw89_mlme_neighbor_freqs(u16 *freqs, unsigned int max)
+{
+    unsigned int out = 0;
+
+    if (!mlme.running || !freqs || !max)
+        return 0;
+    for (unsigned int i = 0; i < mlme.n_neighbors && out < max; i++) {
+        u16 f = mlme.neighbors[i].freq;
+        bool dup = false;
+
+        if (!f || !ieee80211_get_channel(mlme.hw->wiphy, f))
+            continue;
+        for (unsigned int j = 0; j < out; j++)
+            if (freqs[j] == f)
+                dup = true;
+        if (!dup)
+            freqs[out++] = f;
+    }
+    return out;
+}
+
+static void mlme_rx_rrm(const struct ieee80211_mgmt *mgmt, size_t len)
+{
+    const size_t hdr = offsetof(struct ieee80211_mgmt, u.action) + 3;
+    const u8 *p = (const u8 *)&mgmt->u.action;
+    static struct rtw89_roam_neighbor parsed[RTW89_ROAM_MAX_NEIGHBORS];
+    size_t n;
+
+    if (len < hdr || p[1] != RTW89_RRM_ACTION_NEIGHBOR_RESP)
+        return;
+    n = rtw89_roam_parse_neighbors((const u8 *)mgmt + hdr, len - hdr,
+                                   parsed, ARRAY_SIZE(parsed));
+    mlme.rrm_rx++;
+    if (n) {
+        mlme_merge_neighbors(parsed, n);
+        mlme_info("802.11k Neighbor Report: %zu AP(s) parsed (%u cached)",
+                  n, mlme.n_neighbors);
+    }
+}
+
+static void mlme_rx_wnm(const struct ieee80211_mgmt *mgmt, size_t len)
+{
+    const size_t hdr = offsetof(struct ieee80211_mgmt, u.action) + 2;
+    const u8 *p = (const u8 *)&mgmt->u.action;
+    static struct rtw89_btm_req btm;
+    const struct rtw89_roam_neighbor *best = NULL;
+    bool disassoc_imm, allow;
+    u8 resp_body[16], status;
+    size_t resp_len;
+    struct sk_buff *skb;
+    struct ieee80211_mgmt *tx;
+
+    if (len < hdr + 5 || p[1] != RTW89_WNM_ACTION_BTM_REQ)
+        return;
+    if (!rtw89_roam_parse_btm_req((const u8 *)mgmt + hdr, len - hdr, &btm))
+        return;
+
+    mlme.btm_rx++;
+    disassoc_imm = (btm.req_mode & RTW89_BTM_MODE_DISASSOC_IMM) != 0;
+    if (btm.n_candidates)
+        mlme_merge_neighbors(btm.candidates, btm.n_candidates);
+
+    allow = mlme.can_roam_cb ? mlme.can_roam_cb(disassoc_imm) : true;
+    for (unsigned int i = 0; i < btm.n_candidates; i++) {
+        const struct rtw89_roam_neighbor *c = &btm.candidates[i];
+        struct ieee80211_channel *ch;
+
+        if (ether_addr_equal(c->bssid, mlme.bss.bssid))
+            continue;
+        if (c->freq) {
+            ch = ieee80211_get_channel(mlme.hw->wiphy, c->freq);
+            if (!ch || (ch->flags & IEEE80211_CHAN_DISABLED))
+                continue;
+        }
+        best = c; /* candidates are already sorted descending by preference */
+        break;
+    }
+
+    if (allow && best)
+        status = RTW89_BTM_STATUS_ACCEPT;
+    else if (!best)
+        status = RTW89_BTM_STATUS_REJECT_NO_CAND;
+    else
+        status = RTW89_BTM_STATUS_REJECT_UNSPEC;
+
+    resp_len = rtw89_roam_build_btm_resp(btm.dialog_token, status, 0,
+                                         status == RTW89_BTM_STATUS_ACCEPT ? best->bssid : NULL,
+                                         resp_body, sizeof(resp_body));
+    if (resp_len) {
+        size_t total = offsetof(struct ieee80211_mgmt, u.action) + resp_len;
+
+        skb = mlme_alloc_frame(total);
+        if (skb) {
+            tx = mlme_mgmt_header(skb, IEEE80211_STYPE_ACTION,
+                                  offsetof(struct ieee80211_mgmt, u.action));
+            (void)tx;
+            skb_put_data(skb, resp_body, (u32)resp_len);
+            mlme_tx_mgmt(skb);
+        }
+    }
+
+    mlme_info("802.11v BTM Request: mode=0x%02x disassoc=%u cands=%u -> %s",
+              btm.req_mode, btm.disassoc_timer, btm.n_candidates,
+              status == RTW89_BTM_STATUS_ACCEPT ? "accept" : "reject");
+
+    if (status == RTW89_BTM_STATUS_ACCEPT && best) {
+        mlme.btm_accepted++;
+        if (mlme.roam_cb)
+            mlme.roam_cb(best->bssid, best->freq, disassoc_imm);
+    }
+}
+
 static void mlme_rx_action(const struct ieee80211_mgmt *mgmt, size_t len)
 {
     if (mlme.state < RTW89_MLME_ASSOCIATED || len < IEEE80211_MIN_ACTION_SIZE(action_code))
         return;
     if (mgmt->u.action.category == WLAN_CATEGORY_SA_QUERY) {
         mlme_rx_sa_query(mgmt, len);
+        return;
+    }
+    if (mgmt->u.action.category == WLAN_CATEGORY_RADIO_MEASUREMENT) {
+        mlme_rx_rrm(mgmt, len);
+        return;
+    }
+    if (mgmt->u.action.category == WLAN_CATEGORY_WNM) {
+        mlme_rx_wnm(mgmt, len);
         return;
     }
     if (mgmt->u.action.category != WLAN_CATEGORY_BACK)
@@ -3646,7 +4242,7 @@ static u32 mlme_beacon_hash(const struct ieee80211_mgmt *mgmt, const u8 *ies, si
 }
 
 /* ieee80211_rx_mgmt_beacon(), as far as this MLME goes. */
-static void mlme_rx_beacon(const struct ieee80211_mgmt *mgmt, size_t len, u16 freq)
+static void mlme_rx_beacon(const struct ieee80211_mgmt *mgmt, size_t len, u16 freq, s8 signal)
 {
     const size_t fixed = offsetof(struct ieee80211_mgmt, u.beacon.variable);
     struct ieee80211_bss_conf *conf = &mlme.vif->bss_conf;
@@ -3664,6 +4260,14 @@ static void mlme_rx_beacon(const struct ieee80211_mgmt *mgmt, size_t len, u16 fr
      * scan does, it is not evidence of anything */
     if (freq != mlme.chan->center_freq)
         return;
+    if (signal < 0 && signal > -120) {
+        if (!mlme.rssi_valid) {
+            mlme.rssi_ewma = (int)signal * 8;
+            mlme.rssi_valid = true;
+        } else {
+            mlme.rssi_ewma = (mlme.rssi_ewma * 7 + (int)signal * 8) / 8;
+        }
+    }
     /* Before content dedup: a beacon after authorization can qualify even
      * when its contents match one received during the key handshake.
      * The RX caller checked FCS and BSSID; frequency is checked above. */
@@ -3768,7 +4372,8 @@ static void mlme_rx_frame(struct sk_buff *skb)
     if (!ieee80211_is_mgmt(fc) || !ether_addr_equal(mgmt->bssid, mlme.bss.bssid))
         return;
     if (ieee80211_is_beacon(fc)) {
-        mlme_rx_beacon(mgmt, len, IEEE80211_SKB_RXCB(skb)->freq);
+        mlme_rx_beacon(mgmt, len, IEEE80211_SKB_RXCB(skb)->freq,
+                       IEEE80211_SKB_RXCB(skb)->signal);
         return;
     }
     if (!ether_addr_equal(mgmt->da, mlme.vif->addr))
@@ -3798,6 +4403,10 @@ static void mlme_rx_frame(struct sk_buff *skb)
                len >= offsetof(struct ieee80211_mgmt, u.deauth) + 2) {
         u16 reason = le16_to_cpu(mgmt->u.deauth.reason_code);
 
+        if (mlme.state == RTW89_MLME_ASSOCIATED && mlme_akm_is_ft(mlme.akm) &&
+            mlme.ft_fallback &&
+            mlme_ft_fall_back("the AP ended the initial FT handshake"))
+            return;
         mlme.last_error = -2000 - reason;
         mlme_info("the AP sent %s, reason %u",
                   ieee80211_is_deauth(fc) ? "deauthentication" : "disassociation", reason);
@@ -3890,6 +4499,8 @@ static void mlme_timeout_work(struct wiphy *wiphy, struct wiphy_work *work)
     case RTW89_MLME_AUTHENTICATING:
         if (mlme.tries < MLME_MAX_TRIES)
             mlme_send_auth();
+        else if (mlme.ft_ota && mlme_ft_fall_back("no answer to 802.11r FT auth"))
+            ;
         else if (mlme.sae && mlme.sae_confirm_sent)
             /* an AP with another password drops our confirm without a word */
             mlme_fail(-2000 - WLAN_REASON_PREV_AUTH_NOT_VALID,
@@ -3898,12 +4509,17 @@ static void mlme_timeout_work(struct wiphy *wiphy, struct wiphy_work *work)
             mlme_fail(-ETIMEDOUT, "no answer to the authentication request");
         break;
     case RTW89_MLME_ASSOCIATING:
-        if (mlme.tries >= MLME_MAX_TRIES)
-            mlme_fail(-ETIMEDOUT, "no answer to the association request");
-        else
+        if (mlme.tries >= MLME_MAX_TRIES) {
+            if (!mlme_ft_fall_back("no answer to FT association request"))
+                mlme_fail(-ETIMEDOUT, "no answer to the association request");
+        } else {
             mlme_send_assoc();
+        }
         break;
     case RTW89_MLME_ASSOCIATED:
+        if (mlme_akm_is_ft(mlme.akm) && mlme.ft_fallback &&
+            mlme_ft_fall_back("802.11r initial key handshake timed out"))
+            break;
         mlme_info("the key handshake did not finish (%u EAPOL frame(s) from the AP)",
                   mlme.eapol_rx);
         mlme.last_error = -ETIMEDOUT;
@@ -3940,9 +4556,13 @@ void rtw89_mlme_set_tx_tap(void (*tap)(const u8 *frame, size_t len))
 void rtw89_mlme_start(struct ieee80211_hw *hw, struct ieee80211_vif *vif, void (*notify)(void))
 {
     void (*tap)(const u8 *, size_t) = mlme.tx_tap;
+    rtw89_mlme_roam_cb_t roam_cb = mlme.roam_cb;
+    rtw89_mlme_can_roam_cb_t can_roam_cb = mlme.can_roam_cb;
 
     memset(&mlme, 0, sizeof(mlme));
     mlme.tx_tap = tap;
+    mlme.roam_cb = roam_cb;
+    mlme.can_roam_cb = can_roam_cb;
     mlme.notify = notify;
     mlme.hw = hw;
     mlme.vif = vif;
@@ -3991,6 +4611,8 @@ void rtw89_mlme_stop(void)
     spin_lock_destroy(&mlme.rxq.lock);
     memset(mlme.pmk, 0, sizeof(mlme.pmk));
     mlme.have_pmk = false;
+    memset(&mlme.ft, 0, sizeof(mlme.ft));
+    mlme.n_neighbors = 0;
 }
 
 void rtw89_mlme_disconnect(u16 reason)
@@ -4048,6 +4670,12 @@ void rtw89_mlme_get_status(struct rtw89_mlme_status *status)
     status->beacon_losses = mlme.beacon_losses;
     status->beacon_updates = mlme.beacon_updates;
     status->probe_acks = mlme.probe_acks;
+    status->signal = mlme.rssi_valid ? (s8)(mlme.rssi_ewma / 8) : 0;
+    status->ft_active = mlme.ft.valid;
+    status->rrm_neighbors = mlme.n_neighbors;
+    status->btm_rx = mlme.btm_rx;
+    status->btm_accepted = mlme.btm_accepted;
+    status->ft_roams = mlme.ft_roams;
     if (status->state >= RTW89_MLME_ASSOCIATED) {
         struct ieee80211_sta *sta = mlme.sta;   /* freed late, see rtw89_m80211_free_later() */
         struct station_info *sinfo;
@@ -4079,23 +4707,66 @@ void rtw89_mlme_get_status(struct rtw89_mlme_status *status)
 }
 
 /* ieee80211_mgd_auth() + ieee80211_prep_connection() */
-static int mlme_connect(const struct rtw89_mlme_bss *bss, const u8 *pmk,
-                        const u8 *password, size_t password_len, bool external,
-                        const u8 *rsn_ie, size_t rsn_len);
+static int mlme_connect_ex(const struct rtw89_mlme_bss *bss, const u8 *pmk,
+                           const u8 *password, size_t password_len, bool external,
+                           const u8 *rsn_ie, size_t rsn_len,
+                           bool is_reassoc, const u8 *prev_bssid, bool try_ft_ota);
 
 /* Join a network with a shared key: @pmk for WPA2-PSK, @password for SAE
  * (WPA3-Personal). Either may be missing; open networks need neither. */
 int rtw89_mlme_connect(const struct rtw89_mlme_bss *bss, const u8 *pmk,
                        const u8 *password, size_t password_len)
 {
-    return mlme_connect(bss, pmk, password, password_len, false, NULL, 0);
+    return mlme_connect_ex(bss, pmk, password, password_len, false, NULL, 0, false, NULL, false);
+}
+
+/* Seamless same-ESS roam to @bss. Uses 802.11r Over-the-Air FT (4 frames,
+ * zero EAPOL) when PMK-R0 is cached and the target AP shares our MDID + FT AKM,
+ * otherwise uses IEEE80211_STYPE_REASSOC_REQ with standard Auth/4-way/SAE. */
+int rtw89_mlme_roam(const struct rtw89_mlme_bss *bss, const u8 *pmk,
+                    const u8 *password, size_t password_len)
+{
+    struct rtw89_ft_mdie target_mdie;
+    u8 old_bssid[ETH_ALEN];
+    bool can_ft = false;
+    int ret;
+
+    if (!mlme.running || !bss || !bss->ssid_len || bss->ies_len > MLME_MAX_IES)
+        return -EINVAL;
+    if (mlme.state != RTW89_MLME_CONNECTED)
+        return -ENOLINK;
+    if (ether_addr_equal(bss->bssid, mlme.bss.bssid))
+        return -EALREADY;
+
+    memcpy(old_bssid, mlme.bss.bssid, ETH_ALEN);
+    if (mlme.ft.valid && mlme.ft.ssid_len == bss->ssid_len &&
+        !memcmp(mlme.ft.ssid, bss->ssid, bss->ssid_len) &&
+        rtw89_ft_parse_mdie(bss->ies, bss->ies_len, &target_mdie) &&
+        !memcmp(target_mdie.mdid, mlme.ft.mdid, RTW89_FT_MDID_LEN)) {
+        can_ft = true;
+    }
+
+    mlme_info("roaming from %02x:%02x:%02x:%02x:%02x:%02x to %02x:%02x:%02x:%02x:%02x:%02x (%u MHz)%s",
+              old_bssid[0], old_bssid[1], old_bssid[2], old_bssid[3], old_bssid[4], old_bssid[5],
+              bss->bssid[0], bss->bssid[1], bss->bssid[2], bss->bssid[3], bss->bssid[4], bss->bssid[5],
+              bss->freq, can_ft ? " via 802.11r FT" : " via Reassoc");
+
+    /* Tear down the old AP cleanly without sending Deauth, keeping the 802.11r
+     * PMK-R0 cache and 802.11k neighbor table intact across the transition. */
+    mlme.ft_keep_cache = true;
+    mlme_teardown(0);
+    mlme.ft_keep_cache = false;
+
+    ret = mlme_connect_ex(bss, pmk, password, password_len, false, NULL, 0,
+                          true, old_bssid, can_ft);
+    return ret;
 }
 
 /* Join a network whose sign-in and key handshake an outside supplicant does.
  * @rsn_ie: the RSN element it wants in the association request, if it has one. */
 int rtw89_mlme_connect_ext(const struct rtw89_mlme_bss *bss, const u8 *rsn_ie, size_t rsn_len)
 {
-    return mlme_connect(bss, NULL, NULL, 0, true, rsn_ie, rsn_len);
+    return mlme_connect_ex(bss, NULL, NULL, 0, true, rsn_ie, rsn_len, false, NULL, false);
 }
 
 /*
@@ -4183,9 +4854,10 @@ bool rtw89_mlme_authorized(void)
     return mlme.running && mlme.sta && mlme.sta_state == IEEE80211_STA_AUTHORIZED;
 }
 
-static int mlme_connect(const struct rtw89_mlme_bss *bss, const u8 *pmk,
-                        const u8 *password, size_t password_len, bool external,
-                        const u8 *rsn_ie, size_t rsn_len)
+static int mlme_connect_ex(const struct rtw89_mlme_bss *bss, const u8 *pmk,
+                           const u8 *password, size_t password_len, bool external,
+                           const u8 *rsn_ie, size_t rsn_len,
+                           bool is_reassoc, const u8 *prev_bssid, bool try_ft_ota)
 {
     const struct ieee80211_ops *ops = mlme.local->ops;
     struct ieee80211_bss_conf *conf = &mlme.vif->bss_conf;
@@ -4221,6 +4893,23 @@ static int mlme_connect(const struct rtw89_mlme_bss *bss, const u8 *pmk,
     mlme.aid = 0;
     mlme.akm = 0;
     mlme.mfp = false;
+    mlme.reassoc = is_reassoc && prev_bssid != NULL;
+    if (mlme.reassoc)
+        memcpy(mlme.prev_bssid, prev_bssid, ETH_ALEN);
+    else
+        eth_zero_addr(mlme.prev_bssid);
+    mlme.ft_ota = false;
+    mlme.ft_fallback = false;
+    mlme.ft_ota_fallback = false;
+    mlme.ft_disabled_bss = false;
+    memset(mlme.ft_fallback_pmk, 0, sizeof(mlme.ft_fallback_pmk));
+    mlme.ft_fallback_have_pmk = false;
+    memset(mlme.ft_fallback_pass, 0, sizeof(mlme.ft_fallback_pass));
+    mlme.ft_fallback_pass_len = 0;
+    if (!is_reassoc) {
+        memset(&mlme.ft, 0, sizeof(mlme.ft));
+        mlme.n_neighbors = 0;
+    }
 
     mlme.chan = ieee80211_get_channel(mlme.hw->wiphy, bss->freq);
     if (!mlme.chan || (mlme.chan->flags & IEEE80211_CHAN_DISABLED))
@@ -4288,21 +4977,59 @@ static int mlme_connect(const struct rtw89_mlme_bss *bss, const u8 *pmk,
         ret = mlme_parse_rsn(elem);
         if (ret)
             return ret;
-        if (!pmk && !password_len) {
-            mlme_info("the network needs a password");
-            return -EACCES;
-        }
         if (password_len > sizeof(mlme.sae_password))
             password_len = 0;
-        ret = mlme_choose_akm(password_len > 0, pmk != NULL);
-        if (ret)
-            return ret;
-        if (pmk)
-            memcpy(mlme.pmk, pmk, sizeof(mlme.pmk));
-        if (mlme.akm == AKM_SAE)
-            mlme.sae_fallback = pmk && (mlme.ap_akms & (BIT(AKM_PSK) | BIT(AKM_PSK_SHA256)));
-        else
-            mlme.have_pmk = true;
+        if (pmk) {
+            memcpy(mlme.ft_fallback_pmk, pmk, sizeof(mlme.ft_fallback_pmk));
+            mlme.ft_fallback_have_pmk = true;
+        }
+        if (password_len) {
+            memcpy(mlme.ft_fallback_pass, password, password_len);
+            mlme.ft_fallback_pass_len = (u8)password_len;
+        }
+        if (try_ft_ota && mlme.ft.valid && (mlme.ap_akms & BIT(mlme.ft.akm))) {
+            struct rtw89_ft_mdie mdie;
+            u16 own_caps = 0;
+
+            if (rtw89_ft_parse_mdie(mlme.ies, bss->ies_len, &mdie) &&
+                !memcmp(mdie.mdid, mlme.ft.mdid, RTW89_FT_MDID_LEN)) {
+                mlme.akm = mlme.ft.akm;
+                mlme.mfp = (mlme.ap_rsn_caps & RSN_CAP_MFPC) != 0;
+                if (mlme.mfp)
+                    own_caps = RSN_CAP_MFPC | (mlme_akm_is_sae(mlme.akm) ? RSN_CAP_MFPR : 0);
+                mlme.key_ver = mlme.akm == AKM_FT_PSK ? 3 : 0;
+                mlme.ft.target_mdie[0] = WLAN_EID_MOBILITY_DOMAIN;
+                mlme.ft.target_mdie[1] = 3;
+                mlme.ft.target_mdie[2] = mdie.mdid[0];
+                mlme.ft.target_mdie[3] = mdie.mdid[1];
+                mlme.ft.target_mdie[4] = mdie.ft_capab;
+                mlme.ft.auth_rsnie_len = mlme_build_rsn_ie(mlme.akm, own_caps,
+                                                           mlme.ft.pmkr0_name,
+                                                           mlme.ft.auth_rsnie);
+                mlme.own_rsn_len = mlme_build_rsn_ie(mlme.akm, own_caps, NULL, mlme.own_rsn_ie);
+                get_random_bytes(mlme.snonce, sizeof(mlme.snonce));
+                mlme.snonce_valid = true;
+                mlme.ft_ota = true;
+                mlme.ft_ota_fallback = pmk != NULL || password_len > 0;
+            }
+        }
+        if (!mlme.ft_ota) {
+            if (!pmk && !password_len) {
+                mlme_info("the network needs a password");
+                return -EACCES;
+            }
+            ret = mlme_choose_akm(password_len > 0, pmk != NULL, true);
+            if (ret)
+                return ret;
+            if (pmk)
+                memcpy(mlme.pmk, pmk, sizeof(mlme.pmk));
+            if (mlme_akm_is_ft(mlme.akm))
+                mlme.ft_fallback = (mlme.ap_akms & (BIT(AKM_SAE) | BIT(AKM_PSK) | BIT(AKM_PSK_SHA256))) != 0;
+            if (mlme_akm_is_sae(mlme.akm))
+                mlme.sae_fallback = pmk && (mlme.ap_akms & (BIT(AKM_PSK) | BIT(AKM_PSK_SHA256)));
+            else
+                mlme.have_pmk = true;
+        }
     } else if (bss->capability & WLAN_CAPABILITY_PRIVACY) {
         mlme_info("the network uses WEP or WPA1, which is not supported");
         return -EOPNOTSUPP;
@@ -4323,7 +5050,9 @@ static int mlme_connect(const struct rtw89_mlme_bss *bss, const u8 *pmk,
               mlme.eht ? ", 802.11be" : mlme.he ? ", 802.11ax" : mlme.vht ? ", 802.11ac" :
               mlme.ht ? ", 802.11n" : "",
               !mlme.rsn ? ", open" : mlme.external ? ", WPA2 with 802.1X sign-in" :
+              mlme.akm == AKM_FT_SAE ? ", WPA3 (FT-SAE)" :
               mlme.akm == AKM_SAE ? ", WPA3 (SAE)" :
+              mlme.akm == AKM_FT_PSK ? ", WPA2 (FT-PSK)" :
               mlme.akm == AKM_PSK_SHA256 ? ", WPA2 (PSK-SHA256)" : ", WPA2",
               mlme.mfp ? ", protected management frames" : "");
 
@@ -4393,7 +5122,7 @@ static int mlme_connect(const struct rtw89_mlme_bss *bss, const u8 *pmk,
         goto err;
     rtw89_m80211_sta_set_uploaded(mlme.sta, true);
 
-    if (mlme.rsn && !mlme.external && mlme.akm == AKM_SAE) {
+    if (mlme.rsn && !mlme.external && !mlme.ft_ota && mlme_akm_is_sae(mlme.akm)) {
         memcpy(mlme.sae_password, password, password_len);
         mlme.sae_password_len = (u8)password_len;
         /* hash-to-element whenever the AP does it: it is the better method,

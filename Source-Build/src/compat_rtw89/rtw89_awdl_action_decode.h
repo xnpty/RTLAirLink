@@ -32,6 +32,9 @@ struct owly_action_info {
     unsigned int vht_cap_info;
     unsigned short vht_rx_mcs_map;
     unsigned short vht_tx_mcs_map;
+    unsigned char has_he_cap;
+    unsigned short he_rx_mcs_80;
+    unsigned short he_tx_mcs_80;
     unsigned char complete;     /* presence of key TLVs, NOT valid peer */
     unsigned char next_aw_channel;
     unsigned char master_channel;
@@ -144,12 +147,23 @@ owly_decode_action(const unsigned char *f, size_t len,
                 d.ht_rx_mcs = 0u;
             }
             break;
-        case 17: /* VHT capabilities IE (EID 191, length 12 -> 14 bytes total). */
-            if (!d.has_vht_cap && value_len == 14u && v[0] == 0xbfu && v[1] == 0x0cu) {
-                d.has_vht_cap = 1u;
-                d.vht_cap_info = owly_le32(v + 2);
-                d.vht_rx_mcs_map = owly_le16(v + 6);
-                d.vht_tx_mcs_map = owly_le16(v + 10);
+        case 17: /* IEEE 802.11 container TLV: VHT (EID 191) and optional HE (EID 255/35). */
+            for (size_t off = 0; off + 2u <= value_len;) {
+                const unsigned char eid = v[off];
+                const size_t elen = v[off + 1u];
+                if (elen > value_len - off - 2u) break;
+                if (!d.has_vht_cap && eid == 0xbfu && elen == 12u) {
+                    d.has_vht_cap = 1u;
+                    d.vht_cap_info = owly_le32(v + off + 2u);
+                    d.vht_rx_mcs_map = owly_le16(v + off + 6u);
+                    d.vht_tx_mcs_map = owly_le16(v + off + 10u);
+                } else if (!d.has_he_cap && eid == 0xffu && elen >= 22u && v[off + 2u] == 35u) {
+                    /* Ext EID 35: 1B ext + 6B MAC cap + 11B PHY cap + 2B RX MCS80 + 2B TX MCS80. */
+                    d.has_he_cap = 1u;
+                    d.he_rx_mcs_80 = owly_le16(v + off + 20u);
+                    d.he_tx_mcs_80 = owly_le16(v + off + 22u);
+                }
+                off += 2u + elen;
             }
             break;
         case 18: /* Channel Sequence, 16 slots */

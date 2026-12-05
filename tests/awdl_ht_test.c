@@ -70,6 +70,17 @@ int main(void)
     assert(owly_awdl_build_vht(vht_reply, 18, 0x038001b1u, 0xfffa, 0xfffa));
     assert(vht_reply[0]==1 && vht_reply[4]==191 && vht_reply[5]==12 &&
            vht_reply[10]==0xfa && vht_reply[11]==0xff && vht_reply[18]==0xa5);
+    /* Verify 40-byte HE capability reply (macOS Tahoe GET570 / 0x23a ABI). */
+    uint8_t he_reply[42]; memset(he_reply, 0xa5, sizeof(he_reply));
+    const uint8_t he_mac[6] = {0x01, 0x00, 0x00, 0x00, 0x00, 0x0b};
+    const uint8_t he_phy[11] = {0x4e, 0x60, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00};
+    assert(!owly_awdl_build_he(he_reply, 39, he_mac, he_phy, 0xfffa, 0xfffa));
+    assert(owly_awdl_build_he(he_reply, 40, he_mac, he_phy, 0xfffa, 0xfffa));
+    /* Version=1, +0x0e has 80MHz (0x02) + 242RU (0x20) + 40MHz2G (0x01) and NEVER 160MHz (0x04). */
+    assert(he_reply[0]==1 && he_reply[0x0d]==0x0b && (he_reply[0x0e] & 0x06u)==0x02u &&
+           he_reply[0x1a]==0xfa && he_reply[0x1b]==0xff &&
+           he_reply[0x1c]==0xfa && he_reply[0x1d]==0xff &&
+           he_reply[0x1e]==0xff && he_reply[0x25]==0xff && he_reply[40]==0xa5);
     dev.hal.tx_nss=1; dev.hal.rx_nss=1;
     bands[0].ht_cap.ampdu_factor=0; bands[1].ht_cap.ampdu_factor=0;
     bands[0].ht_cap.cap=0x000c; bands[1].ht_cap.cap=0x000c;

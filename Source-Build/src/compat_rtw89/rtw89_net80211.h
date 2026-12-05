@@ -251,6 +251,12 @@ struct rtw89_mlme_status {
     u32 beacon_losses;          /* times the driver reported them missing */
     u32 beacon_updates;         /* times a beacon changed the link's parameters */
     u32 probe_acks;             /* times the AP acknowledged a probe after that */
+    s8 signal;                  /* live connected-AP beacon RSSI EWMA (dBm, 0 if unknown) */
+    bool ft_active;             /* 802.11r FT mobility domain active (PMK-R0 cached) */
+    u32 rrm_neighbors;          /* 802.11k neighbors cached */
+    u32 btm_rx;                 /* 802.11v BTM requests received */
+    u32 btm_accepted;           /* 802.11v BTM requests accepted */
+    u32 ft_roams;               /* 802.11r Over-the-Air FT roams completed */
 };
 
 /* All of these are called with the wiphy mutex held, except rtw89_mlme_rx(). */
@@ -272,7 +278,14 @@ void rtw89_mlme_stop(void);
 /* @pmk: the 32-byte pairwise master key for a WPA2-PSK network, else NULL. */
 int rtw89_mlme_connect(const struct rtw89_mlme_bss *bss, const u8 *pmk,
                        const u8 *password, size_t password_len);
+int rtw89_mlme_roam(const struct rtw89_mlme_bss *bss, const u8 *pmk,
+                    const u8 *password, size_t password_len);
 int rtw89_mlme_connect_ext(const struct rtw89_mlme_bss *bss, const u8 *rsn_ie, size_t rsn_len);
+typedef void (*rtw89_mlme_roam_cb_t)(const u8 bssid[ETH_ALEN], u16 freq, bool disassoc_imminent);
+typedef bool (*rtw89_mlme_can_roam_cb_t)(bool disassoc_imminent);
+void rtw89_mlme_set_roam_hooks(rtw89_mlme_roam_cb_t roam_cb, rtw89_mlme_can_roam_cb_t can_roam_cb);
+void rtw89_mlme_request_neighbors(void);
+unsigned int rtw89_mlme_neighbor_freqs(u16 *freqs, unsigned int max);
 int rtw89_mlme_set_key(bool pairwise, int idx, const u8 *key, size_t len, u64 rsc);
 int rtw89_mlme_set_pmk(const u8 *pmk, size_t len);
 bool rtw89_mlme_authorized(void);

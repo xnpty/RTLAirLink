@@ -15,6 +15,7 @@
  */
 #define OWLY_AWDL_HT_REPLY_BYTES 32u
 #define OWLY_AWDL_VHT_REPLY_BYTES 18u
+#define OWLY_AWDL_HE_REPLY_BYTES 40u
 static inline bool owly_awdl_build_ht_full(void *output, size_t capacity,
                                            uint16_t rx_mcs, uint8_t ampdu_factor,
                                            uint8_t ampdu_density, uint16_t cap_info)
@@ -75,6 +76,43 @@ static inline bool owly_awdl_build_vht(void *output, size_t capacity,
     reply[14] = (uint8_t)tx_mcs_map;
     reply[15] = (uint8_t)(tx_mcs_map >> 8);
     /* bytes 16..17: tx_highest = 0 */
+    memcpy(output, reply, sizeof(reply));
+    return true;
+}
+
+/* macOS Tahoe AppleBCMWLANCore::getHE_CAPABILITY / wifip2pd GET570 (0x23a) ABI:
+ * 40-byte struct (0x28):
+ *   +0x00..+0x03: APPLE80211_VERSION (1, LE)
+ *   +0x08..+0x0d: HE MAC capability info (6 bytes)
+ *   +0x0e:        7-bit Channel Width Set (phy_cap_info[0] >> 1; bit1=80MHz, bit2=160MHz)
+ *   +0x0f..+0x18: HE PHY capability info bytes 1..10
+ *   +0x1a..+0x1b: rx_mcs_80 (LE)
+ *   +0x1c..+0x1d: tx_mcs_80 (LE, decoded by wifip2pd at +0x1c)
+ *   +0x1e..+0x25: rx/tx MCS maps for 160 / 80+80 MHz (0xffff when capped to 80 MHz)
+ */
+static inline bool owly_awdl_build_he(void *output, size_t capacity,
+                                      const uint8_t mac_cap[6],
+                                      const uint8_t phy_cap[11],
+                                      uint16_t rx_mcs_80, uint16_t tx_mcs_80)
+{
+    if (!output || capacity < OWLY_AWDL_HE_REPLY_BYTES || !mac_cap || !phy_cap ||
+        (rx_mcs_80 & 3u) == 3u || (tx_mcs_80 & 3u) == 3u)
+        return false;
+    uint8_t reply[OWLY_AWDL_HE_REPLY_BYTES] = {0};
+    reply[0] = 1;             /* APPLE80211_VERSION, little endian */
+    memcpy(reply + 0x08, mac_cap, 6u);
+    /* Preserve safe 80 MHz channel width bits (bit0=40MHz 2.4G, bit1=40/80MHz 5G,
+     * bit5=242-tone RU 5G); never claim 160 or 80+80 MHz on AWDL. */
+    reply[0x0e] = (uint8_t)((phy_cap[0] >> 1) & 0x23u);
+    if (!(reply[0x0e] & 0x02u) && (phy_cap[0] & 0x04u))
+        reply[0x0e] |= 0x02u;
+    memcpy(reply + 0x0f, phy_cap + 1, 10u);
+    reply[0x1a] = (uint8_t)rx_mcs_80;
+    reply[0x1b] = (uint8_t)(rx_mcs_80 >> 8);
+    reply[0x1c] = (uint8_t)tx_mcs_80;
+    reply[0x1d] = (uint8_t)(tx_mcs_80 >> 8);
+    /* 160 MHz and 80+80 MHz unsupported on RTL8852BE / AWDL 80 MHz. */
+    memset(reply + 0x1e, 0xff, 8u);
     memcpy(output, reply, sizeof(reply));
     return true;
 }

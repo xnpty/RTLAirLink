@@ -7,6 +7,7 @@
  */
 #include "rtw89_net80211.h"
 #include "rtw89_crypto.h"
+#include "rtw89_roam.h"
 
 static int failures;
 
@@ -817,6 +818,208 @@ static void test_owly_mc(void) {}
 #endif
 
 
+/* ---- 802.11k / 802.11v / 802.11r Mesh Roaming (rtw89_roam.h) ---- */
+static void test_roam(void)
+{
+    /* 1. Operating class + channel -> center frequency (MHz) */
+    CHECK(rtw89_roam_opclass_chan_to_freq(81, 1) == 2412);
+    CHECK(rtw89_roam_opclass_chan_to_freq(81, 6) == 2437);
+    CHECK(rtw89_roam_opclass_chan_to_freq(81, 14) == 2484);
+    CHECK(rtw89_roam_opclass_chan_to_freq(115, 36) == 5180);
+    CHECK(rtw89_roam_opclass_chan_to_freq(128, 149) == 5745);
+    CHECK(rtw89_roam_opclass_chan_to_freq(131, 1) == 5955);
+    CHECK(rtw89_roam_opclass_chan_to_freq(131, 2) == 5935);
+    CHECK(rtw89_roam_opclass_chan_to_freq(81, 0) == 0);
+    CHECK(rtw89_roam_opclass_chan_to_freq(131, 240) == 0);
+
+    /* 2. 802.11k Neighbor Report IE (EID 52): parse, dedup, sort by preference */
+    {
+        static const uint8_t nr_ies[] = {
+            /* AP A: op 115 ch 36, pref 100 */
+            52, 16, 0x02, 0x11, 0x22, 0x33, 0x44, 0x01, 0xef, 0x00, 0x00, 0x00, 115, 36, 9,
+                3, 1, 100,
+            /* Multicast BSSID: must be ignored */
+            52, 13, 0x01, 0x11, 0x22, 0x33, 0x44, 0x99, 0x00, 0x00, 0x00, 0x00, 115, 44, 9,
+            /* Zero BSSID: must be ignored */
+            52, 13, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 115, 48, 9,
+            /* AP B: op 128 ch 149, pref 255 (highest) */
+            52, 16, 0x02, 0x11, 0x22, 0x33, 0x44, 0x02, 0xef, 0x00, 0x00, 0x00, 128, 149, 14,
+                3, 1, 255,
+            /* AP A duplicate with higher pref 180 -> replaces AP A entry */
+            52, 16, 0x02, 0x11, 0x22, 0x33, 0x44, 0x01, 0xef, 0x00, 0x00, 0x00, 115, 36, 9,
+                3, 1, 180,
+            /* AP C: op 81 ch 6, no preference subelement -> default 128 */
+            52, 13, 0x02, 0x11, 0x22, 0x33, 0x44, 0x03, 0x00, 0x00, 0x00, 0x00, 81, 6, 7,
+        };
+        struct rtw89_roam_neighbor out[8];
+        size_t n = rtw89_roam_parse_neighbors(nr_ies, sizeof(nr_ies), out, 8);
+        CHECK(n == 3);
+        CHECK(out[0].bssid[5] == 0x02 && out[0].preference == 255 && out[0].freq == 5745);
+        CHECK(out[1].bssid[5] == 0x01 && out[1].preference == 180 && out[1].freq == 5180);
+        CHECK(out[2].bssid[5] == 0x03 && out[2].preference == 128 && out[2].freq == 2437);
+        /* Truncated IE must not crash or over-read. */
+        CHECK(rtw89_roam_parse_neighbors(nr_ies, 10, out, 8) == 0);
+    }
+
+    /* 3. 802.11v BTM Request parse (with BSS Term Duration + Session URL) & Response build */
+    {
+        static const uint8_t btm_body[] = {
+            7,                                              /* dialog_token */
+            RTW89_BTM_MODE_PREF_CAND_LIST |
+            RTW89_BTM_MODE_DISASSOC_IMM |
+            RTW89_BTM_MODE_BSS_TERM_INC |
+            RTW89_BTM_MODE_ESS_DISASSOC_IMM,                /* req_mode */
+            10, 0,                                          /* disassoc_timer = 10 TBTT */
+            20,                                             /* validity_interval = 20 TBTT */
+            /* BSS Termination Duration (12B): id=4, len=10, TSF[8], dur[2] */
+            4, 10, 1, 2, 3, 4, 5, 6, 7, 8, 5, 0,
+            /* Session Information URL (1 + 4 = 5B) */
+            4, 't', 'e', 's', 't',
+            /* Preferred candidate list: 1 neighbor on ch 44 */
+            52, 16, 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x55, 0xef, 0, 0, 0, 115, 44, 14,
+                3, 1, 240,
+        };
+        struct rtw89_btm_req req;
+        uint8_t resp[16];
+        size_t rlen;
+
+        CHECK(rtw89_roam_parse_btm_req(btm_body, sizeof(btm_body), &req));
+        CHECK(req.dialog_token == 7 && req.disassoc_timer == 10 && req.validity_interval == 20);
+        CHECK(req.n_candidates == 1 && req.candidates[0].bssid[5] == 0x55 &&
+              req.candidates[0].freq == 5220 && req.candidates[0].preference == 240);
+        /* Truncated before URL finishes -> rejected cleanly */
+        CHECK(!rtw89_roam_parse_btm_req(btm_body, 19, &req));
+        CHECK(!rtw89_roam_parse_btm_req(btm_body, 4, &req));
+
+        /* Accept response (11B with target BSSID) */
+        rlen = rtw89_roam_build_btm_resp(7, RTW89_BTM_STATUS_ACCEPT, 0,
+                                         req.candidates[0].bssid, resp, sizeof(resp));
+        CHECK(rlen == 11 && resp[0] == 10 && resp[1] == 8 && resp[2] == 7 && resp[3] == 0);
+        CHECK(!memcmp(resp + 5, req.candidates[0].bssid, 6));
+        /* Reject response (5B without BSSID) */
+        rlen = rtw89_roam_build_btm_resp(7, RTW89_BTM_STATUS_REJECT_NO_CAND, 0,
+                                         NULL, resp, sizeof(resp));
+        CHECK(rlen == 5 && resp[3] == RTW89_BTM_STATUS_REJECT_NO_CAND);
+        CHECK(rtw89_roam_build_btm_resp(7, RTW89_BTM_STATUS_ACCEPT, 0,
+                                        req.candidates[0].bssid, resp, 10) == 0);
+    }
+
+    /* 4. 802.11r MDIE/FTIE parse, FT key hierarchy, FT MIC, and FT GTK unwrap */
+    {
+        static const uint8_t pmk[32] = {
+            0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+            0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01,
+            0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+            0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x20,
+        };
+        static const uint8_t ssid[] = "MeshTest";
+        static const uint8_t mdid[2] = { 0x42, 0x19 };
+        static const uint8_t r0kh[8] = { 'r', '0', 'k', 'h', '-', 'a', 'p', '1' };
+        static const uint8_t r1kh[6] = { 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x02 };
+        static const uint8_t sta[6]  = { 0x00, 0xe0, 0x4c, 0x88, 0x52, 0xbe };
+        static const uint8_t anonce[32] = { 0xa1, 0xa2, 0xa3, 0xa4 };
+        static const uint8_t snonce[32] = { 0xb1, 0xb2, 0xb3, 0xb4 };
+        uint8_t pmk_r0[32], r0name[16], pmk_r0_b[32], r0name_b[16];
+        uint8_t pmk_r1[32], r1name[16], pmk_r1_b[32], r1name_b[16];
+        uint8_t kck[16], kek[16], tk[16], kck2[16], kek2[16], tk2[16];
+        uint8_t mdie_raw[5] = { 54, 3, mdid[0], mdid[1], 0x01 };
+        struct rtw89_ft_mdie mdie;
+        uint8_t rsnie[22] = {
+            48, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4,
+            1, 0, 0x00, 0x0f, 0xac, 4, 0, 0,
+        };
+        uint8_t rsnxe[3] = { 244, 1, 0x20 };
+        uint8_t gtk_plain[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+        uint8_t gtk_sub[11 + 24] = { 0 };
+        uint8_t ftie_buf[2 + RTW89_FT_IE_FIXED_LEN + (2 + 6) + (2 + 8) + (2 + 35)];
+        struct rtw89_ft_ie parsed_ftie;
+        uint8_t mic1[16], mic2[16], mic_rsnxe[16];
+        uint8_t unwrapped_gtk[16];
+        int key_idx = -1;
+        uint64_t rsc = 0;
+
+        CHECK(rtw89_ft_parse_mdie(mdie_raw, sizeof(mdie_raw), &mdie));
+        CHECK(mdie.mdid[0] == 0x42 && mdie.mdid[1] == 0x19 && mdie.ft_capab == 0x01);
+        CHECK(!rtw89_ft_parse_mdie(mdie_raw, 4, &mdie));
+
+        CHECK(rtw89_ft_derive_pmk_r0(pmk, ssid, 8, mdid, r0kh, sizeof(r0kh), sta, pmk_r0, r0name));
+        CHECK(rtw89_ft_derive_pmk_r0(pmk, ssid, 8, mdid, r0kh, sizeof(r0kh), sta, pmk_r0_b, r0name_b));
+        CHECK(!memcmp(pmk_r0, pmk_r0_b, 32) && !memcmp(r0name, r0name_b, 16));
+        /* Changing MDID must change PMK-R0 & PMKR0Name */
+        {
+            uint8_t mdid2[2] = { 0x42, 0x1a };
+            CHECK(rtw89_ft_derive_pmk_r0(pmk, ssid, 8, mdid2, r0kh, sizeof(r0kh), sta, pmk_r0_b, r0name_b));
+            CHECK(memcmp(pmk_r0, pmk_r0_b, 32) != 0 && memcmp(r0name, r0name_b, 16) != 0);
+        }
+
+        rtw89_ft_derive_pmk_r1(pmk_r0, r0name, r1kh, sta, pmk_r1, r1name);
+        rtw89_ft_derive_pmk_r1(pmk_r0, r0name, r1kh, sta, pmk_r1_b, r1name_b);
+        CHECK(!memcmp(pmk_r1, pmk_r1_b, 32) && !memcmp(r1name, r1name_b, 16));
+
+        rtw89_ft_derive_ptk(pmk_r1, snonce, anonce, r1kh, sta, kck, kek, tk);
+        rtw89_ft_derive_ptk(pmk_r1, snonce, anonce, r1kh, sta, kck2, kek2, tk2);
+        CHECK(!memcmp(kck, kck2, 16) && !memcmp(kek, kek2, 16) && !memcmp(tk, tk2, 16));
+
+        /* Build FTIE containing R1KH-ID, R0KH-ID, and AES-KW wrapped GTK subelement. */
+        gtk_sub[0] = 2;  /* key_idx = 2 */
+        gtk_sub[2] = 16; /* CCMP-128 */
+        gtk_sub[3] = 0x34; gtk_sub[4] = 0x12; /* RSC = 0x1234 */
+        rtw89_aes_wrap(kek, gtk_plain, sizeof(gtk_plain), gtk_sub + 11);
+
+        memset(ftie_buf, 0, sizeof(ftie_buf));
+        ftie_buf[0] = 55;
+        ftie_buf[1] = (uint8_t)(sizeof(ftie_buf) - 2);
+        ftie_buf[2] = 0;
+        ftie_buf[3] = 3;
+        memcpy(ftie_buf + 2 + 18, anonce, 32);
+        memcpy(ftie_buf + 2 + 50, snonce, 32);
+        {
+            size_t p = 2 + RTW89_FT_IE_FIXED_LEN;
+            ftie_buf[p++] = RTW89_FTIE_SUBELEM_R1KH_ID; ftie_buf[p++] = 6;
+            memcpy(ftie_buf + p, r1kh, 6); p += 6;
+            ftie_buf[p++] = RTW89_FTIE_SUBELEM_R0KH_ID; ftie_buf[p++] = sizeof(r0kh);
+            memcpy(ftie_buf + p, r0kh, sizeof(r0kh)); p += sizeof(r0kh);
+            ftie_buf[p++] = RTW89_FTIE_SUBELEM_GTK; ftie_buf[p++] = sizeof(gtk_sub);
+            memcpy(ftie_buf + p, gtk_sub, sizeof(gtk_sub));
+        }
+
+        /* Compute MIC with zero MIC slot, stamp it, verify recomputation matches! */
+        CHECK(rtw89_ft_compute_mic(kck, sta, r1kh, 6, rsnie, sizeof(rsnie),
+                                   mdie_raw, sizeof(mdie_raw),
+                                   ftie_buf, sizeof(ftie_buf), NULL, 0, mic1));
+        memcpy(ftie_buf + 4, mic1, 16);
+        CHECK(rtw89_ft_parse_ftie(ftie_buf, sizeof(ftie_buf), &parsed_ftie));
+        CHECK(parsed_ftie.has_r1kh && !memcmp(parsed_ftie.r1kh_id, r1kh, 6));
+        CHECK(parsed_ftie.r0kh_len == sizeof(r0kh) && !memcmp(parsed_ftie.r0kh_id, r0kh, sizeof(r0kh)));
+        CHECK(parsed_ftie.gtk_sub && parsed_ftie.gtk_sub_len == sizeof(gtk_sub));
+        /* Computing MIC over FTIE that already contains non-zero MIC zeroes it out automatically. */
+        CHECK(rtw89_ft_compute_mic(kck, sta, r1kh, 6, rsnie, sizeof(rsnie),
+                                   mdie_raw, sizeof(mdie_raw),
+                                   parsed_ftie.raw, parsed_ftie.raw_len, NULL, 0, mic2));
+        CHECK(rtw89_crypto_equal(mic1, mic2, 16));
+        /* Including RSNXE or changing seq_num or flipping 1 bit changes the MIC. */
+        CHECK(rtw89_ft_compute_mic(kck, sta, r1kh, 6, rsnie, sizeof(rsnie),
+                                   mdie_raw, sizeof(mdie_raw),
+                                   parsed_ftie.raw, parsed_ftie.raw_len,
+                                   rsnxe, sizeof(rsnxe), mic_rsnxe));
+        CHECK(!rtw89_crypto_equal(mic1, mic_rsnxe, 16));
+        CHECK(rtw89_ft_compute_mic(kck, sta, r1kh, 5, rsnie, sizeof(rsnie),
+                                   mdie_raw, sizeof(mdie_raw),
+                                   parsed_ftie.raw, parsed_ftie.raw_len, NULL, 0, mic2));
+        CHECK(!rtw89_crypto_equal(mic1, mic2, 16));
+
+        /* Unwrap GTK with right KEK succeeds; wrong KEK or wrong keylen fails. */
+        CHECK(rtw89_ft_unwrap_gtk(kek, parsed_ftie.gtk_sub, parsed_ftie.gtk_sub_len,
+                                  &key_idx, unwrapped_gtk, &rsc));
+        CHECK(key_idx == 2 && rsc == 0x1234 && !memcmp(unwrapped_gtk, gtk_plain, 16));
+        kek2[0] ^= 0x80;
+        CHECK(!rtw89_ft_unwrap_gtk(kek2, parsed_ftie.gtk_sub, parsed_ftie.gtk_sub_len,
+                                   &key_idx, unwrapped_gtk, &rsc));
+        gtk_sub[2] = 32; /* unsupported key length */
+        CHECK(!rtw89_ft_unwrap_gtk(kek, gtk_sub, sizeof(gtk_sub), &key_idx, unwrapped_gtk, &rsc));
+    }
+}
+
 int rtw89_selftest(void)
 {
     int ret;
@@ -831,6 +1034,7 @@ int rtw89_selftest(void)
     test_cfg80211_helpers();
     test_stack();
     test_owly_mc();
+    test_roam();
 
     rtw88_compat_exit();
     return failures;

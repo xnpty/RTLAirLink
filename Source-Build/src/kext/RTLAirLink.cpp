@@ -713,10 +713,16 @@ void RTLAirLink::publishLink()
     setProperty("RTW89 Rejoining", link.rejoining);
     setProperty("RTW89 Rejoin Tries", link.rejoin_tries, 32);
     setProperty("RTW89 Rejoins", link.rejoins, 32);
+    setProperty("RTW89 Roaming", link.roaming);
+    setProperty("RTW89 Roams", link.roams, 32);
+    setProperty("RTW89 802.11k Neighbors", link.roam_11k_neighbors, 32);
+    setProperty("RTW89 802.11v BTMs", link.roam_11v_btms, 32);
+    setProperty("RTW89 802.11r FT Active", link.ft_active);
+    setProperty("RTW89 802.11r FT Roams", link.roam_11r_ft, 32);
 
     /* The stack starts DHCP when the link comes up and forgets its addresses
-     * when it goes down. */
-    bool active = link.state == RTW89_GLUE_LINK_CONNECTED;
+     * when it goes down. During an active same-ESS roam keep the link up. */
+    bool active = link.state == RTW89_GLUE_LINK_CONNECTED || (_linkActive && link.roaming);
     setProperty("RTW89 Native", _native);
     if (_native)
         nativeNotify(1);        /* kNativeEventLink; handled off this thread */
@@ -776,6 +782,9 @@ IOReturn RTLAirLink::setProperties(OSObject *properties)
             setProperty("OwlyNativeTXCoalesceWaits", ts.coalesce_waits, 64);
             setProperty("OwlyNativeAWDLCoalesceUS",
                         static_cast<unsigned long long>(ts.coalesce_us), 32);
+            setProperty("OwlyAWDLRxBAWindow",
+                        static_cast<unsigned long long>(ts.rx_ba_window), 32);
+            setProperty("OwlyAWDLRxBAHEExt", ts.rx_ba_he_ext);
         }
 #endif
         return kIOReturnSuccess;

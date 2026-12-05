@@ -337,6 +337,23 @@ static void ht_receive_rates(void)
     CHECK(owly_link_observe(&link_state,raw,n+sizeof(ht2)+sizeof(vht),149,-42,now+7));
     CHECK(peer->ht_rx_mcs==0xffff && peer->ht_cap_info==0x01ef && peer->ht_ampdu_params==0x17);
     CHECK(peer->has_vht_cap && peer->vht_cap_info==0x038001b1u && peer->vht_rx_mcs_map==0xfffa);
+    CHECK(!peer->has_he_cap);
+
+    /* Forward-compatible TLV17 containing VHT IE + HE Capabilities IE (EID 255 / Ext 35). */
+    static const uint8_t vht_he[]={
+        17, 14 + 24, 0,
+        /* VHT IE (14 bytes) */
+        0xbf, 0x0c, 0xb1, 0x01, 0x80, 0x03, 0xfa, 0xff, 0, 0, 0xfa, 0xff, 0, 0,
+        /* HE Capabilities IE (24 bytes: EID 255, len 22, Ext 35, MAC[6], PHY[11], MCS80[4]) */
+        0xff, 0x16, 0x23,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x06, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xfa, 0xff, 0xfa, 0xff,
+    };
+    memcpy(raw+n,ht2,sizeof(ht2));
+    memcpy(raw+n+sizeof(ht2),vht_he,sizeof(vht_he));
+    CHECK(owly_link_observe(&link_state,raw,n+sizeof(ht2)+sizeof(vht_he),149,-42,now+8));
+    CHECK(peer->has_vht_cap && peer->has_he_cap && peer->he_rx_mcs_80==0xfffa && peer->he_tx_mcs_80==0xfffa);
 
     /* Promote built unicast Non-QoS frame to QoS Data with exact sequence. */
     size_t eth_len=ethernet(false), wlen=0;

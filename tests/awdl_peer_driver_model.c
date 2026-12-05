@@ -132,6 +132,7 @@ static struct ieee80211_vif aux={{2,1,2,3,4,5},{{{&channel,NL80211_CHAN_WIDTH_20
 static struct {bool scanning,up;struct workqueue_struct *awdl_rx_wq;} glue;
 static struct owly_native_link owly_link_state;static spinlock_t owly_link_lock;
 static unsigned allocated,freed,delivered,wakes,flushes,sta_changes,fw_starts,fw_stops,stats,txs,packet_alloc,packet_free,cmac_updates;
+static uint16_t last_fw_buf_size;
 static unsigned edca_on_calls,edca_off_calls;
 static bool edca_burst_on;
 static unsigned delivered_sn[256];
@@ -179,7 +180,7 @@ static struct rtw89_m80211_local *hw_to_local(struct ieee80211_hw *h){assert(h==
 static int rtw89_fw_h2c_ba_cam(struct rtw89_dev *d,struct rtw89_vif_link *v,struct rtw89_sta_link *sl,bool start,struct ieee80211_ampdu_params *a)
 {assert(d==&device && v==sl->rtwvif_link && !rx_context && a->tid<16);
  struct rtw89_sta *s=&a->sta->private;struct rtw89_ba_cam_entry *e=&s->entries[a->tid];
- if(start){++fw_starts;if(!no_entry){e->tid=a->tid;list_add_tail(&e->list,&sl->ba_cam_list);}
+ if(start){++fw_starts;last_fw_buf_size=a->buf_size;if(!no_entry){e->tid=a->tid;list_add_tail(&e->list,&sl->ba_cam_list);}
   if(leave_window_during_h2c){current+=20000;window_open=false;}return fw_result;}
  ++fw_stops;if(e->list.next && e->list.next!=&e->list)list_del(&e->list);return undo_result;}
 static void rtw89_core_tid_rx_stats_ctrl(struct rtw89_dev *d,struct rtw89_sta *s,struct ieee80211_ampdu_params *a,bool start)
@@ -624,6 +625,98 @@ static void he_to_vht_auto_fallback(void)
     owly_peer_close_all();
     assert(allocated == freed && packet_alloc == packet_free);
 }
+static void rx_ba_he_256(void)
+{
+    /* 1. 5 GHz HE peer requesting 256-MPDU RX BA with ADDBA Extension IE ->
+     * RTL8852B small-FIFO safe cap = 128-MPDU CAM + 36B reply when static BA CAM acquired. */
+    reset();
+    channel.band = NL80211_BAND_5GHZ;
+    aux.bss_conf.chanreq.oper.width = NL80211_CHAN_WIDTH_80;
+    owly_peer_he = true;
+    setup_vht80_peer(&owly_link_state.peers[0], remote, -42);
+    open_peer();
+    struct owly_awdl_radio_peer *p = owly_peer_find(remote);
+    assert(p && p->applied_he && p->sta->max_rx_aggregation_subframes == OWLY_RX_BA_HE_SAFE_WINDOW);
+
+    struct sk_buff *req = request(41, 0);
+    owly_ba_put16(req->data + 27, (uint16_t)(3u | (0u << 2) | (256u << 6)));
+    req->data[33] = OWLY_BA_EXT_EID; req->data[34] = 1u; req->data[35] = OWLY_BA_EXT_NO_FRAG;
+    req->len = 36u + FCS_LEN;
+    receive(req);
+    last_fw_buf_size = 0; last_submit_len = 0;
+    owly_peer_tick(&channel);
+    assert(last_fw_buf_size == 128u && last_submit_len == 36u);
+    assert(owly_ba_le16(last_response + 27) == 0u);
+    assert((owly_ba_le16(last_response + 29) >> 6) == 128u);
+    assert(last_response[33] == OWLY_BA_EXT_EID && last_response[34] == 1u && last_response[35] == 1u);
+    assert(p->reorder[0].active && p->reorder[0].size == 128u);
+    uint16_t diag_win = 0; bool diag_ext = false;
+    owly_peer_rx_diag(&diag_win, &diag_ext);
+    assert(diag_win == 128u && diag_ext);
+
+    /* Out-of-order 110-MPDU burst (exceeds legacy 64-MPDU ring) releases in strict SN order. */
+    delivered = 0;
+    for (unsigned i = 109; i >= 1; --i)
+        assert(receive_data(qos(100u + i, 0)));
+    assert(delivered == 0u && p->reorder[0].stored == 109u);
+    assert(receive_data(qos(100u, 0)));
+    assert(delivered == 110u && p->reorder[0].stored == 0u);
+    for (unsigned i = 0; i < 110u; ++i)
+        assert(delivered_sn[i] == 100u + i);
+
+    /* 2. Dynamic BA CAM fallback (static slots full): must clamp reply to 64 MPDU! */
+    no_entry = true;
+    req = request(43, 1);
+    owly_ba_put16(req->data + 27, (uint16_t)(3u | (1u << 2) | (128u << 6)));
+    receive(req);
+    last_submit_len = 0;
+    owly_peer_tick(&channel);
+    assert(last_submit_len == 33u && (owly_ba_le16(last_response + 29) >> 6) == 64u);
+    assert(p->reorder[1].active && p->reorder[1].size == 64u);
+    no_entry = false;
+
+    /* 2b. Hole-timeout watchdog: 8 reorder timeouts on >64 window latch rx_ba_fallback=true,
+     * clamping subsequent ADDBA negotiations back to 64 MPDU automatically. */
+    assert(!p->rx_ba_fallback);
+    for (unsigned h = 0; h < 8u; ++h) {
+        uint16_t sn = (uint16_t)(250u + h * 10u);
+        assert(receive_data(qos(sn, 0)));
+        current += OWLY_BA_HOLE_US + 1000u;
+        owly_peer_tick(&channel);
+    }
+    assert(p->rx_ba_fallback && p->sta->max_rx_aggregation_subframes == OWLY_BA_WINDOW);
+    req = request(44, 2);
+    owly_ba_put16(req->data + 27, (uint16_t)(3u | (2u << 2) | (256u << 6)));
+    req->data[33] = OWLY_BA_EXT_EID; req->data[34] = 1u; req->data[35] = OWLY_BA_EXT_NO_FRAG;
+    req->len = 36u + FCS_LEN;
+    receive(req);
+    last_fw_buf_size = 0; last_submit_len = 0;
+    owly_peer_tick(&channel);
+    assert(last_fw_buf_size == 64u && last_submit_len == 36u);
+    assert((owly_ba_le16(last_response + 29) >> 6) == 64u);
+    assert(p->reorder[2].active && p->reorder[2].size == 64u);
+
+    /* 3. Non-HE (2.4 GHz) peer requesting 256-MPDU -> clamped to 64-MPDU + 33B legacy reply. */
+    owly_peer_close_all();
+    reset();
+    channel.band = NL80211_BAND_2GHZ;
+    aux.bss_conf.chanreq.oper.width = NL80211_CHAN_WIDTH_20;
+    open_peer();
+    p = owly_peer_find(remote);
+    assert(p && !p->applied_he && p->sta->max_rx_aggregation_subframes == OWLY_BA_WINDOW);
+    req = request(42, 0);
+    owly_ba_put16(req->data + 27, (uint16_t)(3u | (0u << 2) | (256u << 6)));
+    receive(req);
+    last_fw_buf_size = 0; last_submit_len = 0;
+    owly_peer_tick(&channel);
+    assert(last_fw_buf_size == 64u && last_submit_len == 33u);
+    assert((owly_ba_le16(last_response + 29) >> 6) == 64u);
+    owly_peer_rx_diag(&diag_win, &diag_ext);
+    assert(diag_win == 64u && !diag_ext);
+
+    owly_peer_close_all();
+    assert(allocated == freed && packet_alloc == packet_free);
+}
 int main(int argc,char **argv){
  if(argc==2){
   if(!strcmp(argv[1],"late-reply"))late_control_reply();
@@ -674,6 +767,6 @@ int main(int argc,char **argv){
  reset();open_peer();receive(request(56,0));owly_peer_tick(&channel);
  rx_context=true;for(unsigned sn=100;sn<100u+OWLY_PEER_READY_SIZE+13u;sn++)assert(owly_peer_data_rx(qos(sn,0)));rx_context=false;
  assert(owly_peer_ready_count==OWLY_PEER_READY_SIZE);owly_peer_close_all();drain();assert(packet_alloc==packet_free && allocated==freed);
- late_control_reply();dynamic_fallback();action_rssi();tx_amsdu_and_idle_ba();he_to_vht_auto_fallback();
+ late_control_reply();dynamic_fallback();action_rssi();tx_amsdu_and_idle_ba();he_to_vht_auto_fallback();rx_ba_he_256();
  puts("production peer glue: RSSI seeding and expiry, deferred RX, scan/window/H2C errors, duplicate retries, reorder/BAR and teardown passed (firmware mocked)");
 }

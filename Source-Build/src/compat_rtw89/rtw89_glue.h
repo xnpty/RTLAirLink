@@ -199,10 +199,13 @@ struct rtw89_glue_awdl_sync_status {
     bool tx_ba_amsdu, tx_amsdu_fallback, tx_he_enabled;
     uint8_t tx_peer_mode, tx_peer_mcs;
     uint16_t tx_peer_rate_mbps;
+    uint16_t rx_ba_window;
+    bool rx_ba_he_ext;
 };
 int rtw89_glue_awdl_config(bool set, unsigned number, void *data);
 int rtw89_glue_awdl_ht_capability(void *output, size_t capacity);
 int rtw89_glue_awdl_vht_capability(void *output, size_t capacity);
+int rtw89_glue_awdl_he_capability(void *output, size_t capacity);
 int rtw89_glue_awdl_sync_template(const uint8_t *bytes, size_t length);
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
 int rtw89_glue_awdl_mi(bool automatic, const uint8_t destination[6],
@@ -222,6 +225,8 @@ struct rtw89_glue_awdl_tx_stats {
     uint64_t ring_stalls;
     uint64_t coalesce_waits;
     uint16_t coalesce_us;
+    uint16_t rx_ba_window;
+    bool rx_ba_he_ext;
 };
 void rtw89_glue_awdl_tx_stats(struct rtw89_glue_awdl_tx_stats *out);
 int rtw89_glue_awdl_rx_sample_start(const uint8_t peer[6]);
@@ -422,6 +427,14 @@ struct rtw89_glue_link {
     uint32_t rejoin_tries;          /* attempts so far */
     uint32_t rejoins;               /* times it came back since the driver was probed */
 
+    /* Mesh roaming (802.11k / 802.11v / 802.11r + RSSI / macOS ROAM) */
+    bool     roaming;               /* active same-ESS handoff: keep BSD link up */
+    bool     ft_active;             /* 802.11r PMK-R0 cached for current mobility domain */
+    uint32_t roams;                 /* completed seamless roams since probe */
+    uint32_t roam_11k_neighbors;    /* 802.11k neighbors known */
+    uint32_t roam_11v_btms;         /* 802.11v BTM requests received */
+    uint32_t roam_11r_ft;           /* 802.11r Over-the-Air FT roams completed */
+
     /* scans started while associated, and the time they took altogether */
     uint32_t scans_connected;
     uint32_t scan_ms_connected;
@@ -453,6 +466,18 @@ void rtw89_glue_set_ppdu_flush(bool on);
  * join. On by default; off is for testing.
  */
 void rtw89_glue_set_rejoin(bool on);
+
+/*
+ * Mesh roaming (802.11k/v/r + RSSI monitor + macOS APPLE80211_IOC_ROAM).
+ * @bssid: optional 6-byte target BSSID (NULL or all-zero = best candidate).
+ * @channel: optional target channel (0 = any).
+ * @band: optional band filter (0 = any, 1 = 2.4 GHz, 2 = 5 GHz, 3 = 6 GHz).
+ */
+int rtw89_glue_roam(const uint8_t *bssid, uint8_t channel, uint8_t band);
+void rtw89_glue_set_roam_enabled(bool on);
+bool rtw89_glue_get_roam_enabled(void);
+void rtw89_glue_set_roam_thresh(int8_t dbm);
+int8_t rtw89_glue_get_roam_thresh(void);
 
 /*
  * Station idle power save (802.11 LPS), requested by macOS via

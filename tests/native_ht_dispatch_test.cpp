@@ -13,7 +13,7 @@ constexpr int RTW89_FRONT_ROLE_AIRLINK_OBSERVED = 6;
 constexpr int kIOReturnSuccess = 0, kIOReturnUnsupported = -1;
 struct apple80211_ht_capability { uint8_t bytes[32]; };
 struct Vif { int role; int getInterfaceRole() const { return role; } };
-static int calls, vht_calls, result;
+static int calls, vht_calls, he_calls, result;
 static void *last_buffer;
 static int rtw89_glue_awdl_ht_capability(void *data, size_t size) {
     assert(size == 32); ++calls; last_buffer = data;
@@ -25,13 +25,18 @@ static int rtw89_glue_awdl_vht_capability(void *data, size_t size) {
     if (!result) memset(data, 0x6b, size);
     return result;
 }
+static int rtw89_glue_awdl_he_capability(void *data, size_t size) {
+    assert(size == 40); ++he_calls; last_buffer = data;
+    if (!result) memset(data, 0x7c, size);
+    return result;
+}
 struct Dispatch {
     void *_netif = this;
     unsigned property_result = 0;
     void setProperty(const char *, unsigned long long value, unsigned bits) {
         assert(bits == 32); property_result = value;
     }
-    void setProperty(const char *, void *, unsigned size) { assert(size == 28 || size == 14); }
+    void setProperty(const char *, void *, unsigned size) { assert(size == 28 || size == 14 || size == 36); }
     int backend(unsigned number, bool isSet, void *data) {
         switch (number) {
 #include "production_native_ht_case.inc"
@@ -68,5 +73,9 @@ int main() {
     assert(d.front(SIOCGA80211, 214, &vif, vht_reply) == 0);
     assert(vht_calls == 1 && vht_reply[0] == 0x6b && vht_reply[17] == 0x6b && vht_reply[18] == 0xa5);
     assert(d.backend(214, true, vht_reply) == kIOReturnUnsupported && vht_calls == 1);
-    puts("HT/VHT production dispatch: early GET154/GET214, original buffer, errno, SET and role guards passed; I/O mocked");
+    uint8_t he_reply[42]; memset(he_reply, 0xa5, sizeof(he_reply));
+    assert(d.front(SIOCGA80211, 570, &vif, he_reply) == 0);
+    assert(he_calls == 1 && he_reply[0] == 0x7c && he_reply[39] == 0x7c && he_reply[40] == 0xa5);
+    assert(d.backend(570, true, he_reply) == kIOReturnUnsupported && he_calls == 1);
+    puts("HT/VHT/HE production dispatch: early GET154/GET214/GET570, original buffer, errno, SET and role guards passed; I/O mocked");
 }

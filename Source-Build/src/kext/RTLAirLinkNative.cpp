@@ -62,6 +62,8 @@ struct RTLAirLink::NativeState {
     volatile UInt32 assocRequests = 0;  /* ASSOCIATE requests that reached us */
     bool linkUp = false;
     bool wasJoining = false;
+    bool roamInProgress = false;
+    uint8_t lastBssid[6] = {};
     uint32_t deauthReason = 0;
     /* The passphrase of the join being handed over, from the newer request
      * form (too long for apple80211_key); wiped once the join has started. */
@@ -828,14 +830,43 @@ void RTLAirLink::nativeLink(const struct rtw89_glue_link &link)
                         link.mode == 1 ? (link.width >= 40 ? 300 : 144) : 54;
 
         _ns->linkUp = true;
+        _ns->roamInProgress = false;
+        memcpy(_ns->lastBssid, link.bssid, 6);
         _ns->front.set_link(_ns->front.ctx, true, mbit * 1000000ULL, 0);
         /* the join macOS asked for is complete: associated and keys in place */
         nativePost(APPLE80211_M_ASSOC_DONE, nullptr, 0);
         LOG("native link up");
+    } else if (up && _ns->linkUp &&
+               (_ns->roamInProgress || memcmp(_ns->lastBssid, link.bssid, 6) != 0)) {
+        uint64_t mbit = link.mode >= 3 ? (link.width >= 80 ? 1201 : link.width >= 40 ? 574 : 287) :
+                        link.mode == 2 ? (link.width >= 80 ? 866 : link.width >= 40 ? 400 : 173) :
+                        link.mode == 1 ? (link.width >= 40 ? 300 : 144) : 54;
+
+        memcpy(_ns->lastBssid, link.bssid, 6);
+        _ns->roamInProgress = false;
+        _ns->front.set_link(_ns->front.ctx, true, mbit * 1000000ULL, 0);
+        nativePost(APPLE80211_M_BSSID_CHANGED, nullptr, 0);
+        nativePost(APPLE80211_M_ROAMED, nullptr, 0);
+        nativePost(APPLE80211_M_ROAM_END, nullptr, 0);
+        LOG("native roamed to %02x:%02x:%02x:%02x:%02x:%02x (%u MHz)",
+            link.bssid[0], link.bssid[1], link.bssid[2],
+            link.bssid[3], link.bssid[4], link.bssid[5], link.freq);
+    } else if (!up && _ns->linkUp && link.roaming) {
+        /* Seamless roam handoff in progress: keep BSD link UP so DHCP/TCP survive. */
+        if (!_ns->roamInProgress) {
+            _ns->roamInProgress = true;
+            nativePost(APPLE80211_M_ROAM_START, nullptr, 0);
+            LOG("native roam start");
+        }
     } else if (!up && _ns->linkUp) {
         /* -2000 - reason: the AP sent us off */
+        if (_ns->roamInProgress) {
+            _ns->roamInProgress = false;
+            nativePost(APPLE80211_M_ROAM_END, nullptr, 0);
+        }
         _ns->deauthReason = link.last_error <= -2000 ? (uint32_t)(-2000 - link.last_error) : 0;
         _ns->linkUp = false;
+        bzero(_ns->lastBssid, sizeof(_ns->lastBssid));
         _ns->front.set_link(_ns->front.ctx, false, 0, _ns->deauthReason);
         if (_ns->deauthReason)
             nativePost(APPLE80211_M_DEAUTH_RECEIVED, nullptr, 0);
@@ -2038,6 +2069,13 @@ int RTLAirLink::nativeRequest(bool isSet, int number, void *data)
         if (!rc) setProperty("OwlyAWDLVHTCapabilityIE",static_cast<uint8_t *>(data)+4,14);
         return rc ? -rc : kIOReturnSuccess;
     }
+    case 570: /* APPLE80211_IOC_HE_CAPABILITY (0x23a, 40 bytes) */ {
+        if (isSet) return kIOReturnUnsupported;
+        const int rc=rtw89_glue_awdl_he_capability(data,40);
+        setProperty("OwlyAWDLHECapabilityResult",static_cast<unsigned long long>(static_cast<uint32_t>(-rc)),32);
+        if (!rc) setProperty("OwlyAWDLHECapabilityBody",static_cast<uint8_t *>(data)+4,36);
+        return rc ? -rc : kIOReturnSuccess;
+    }
     case APPLE80211_IOC_PHY_MODE: {
         struct apple80211_phymode_data *d = static_cast<struct apple80211_phymode_data *>(data);
 
@@ -2292,14 +2330,65 @@ int RTLAirLink::nativeRequest(bool isSet, int number, void *data)
         return kIOReturnSuccess;
     }
     case APPLE80211_IOC_ROAM_THRESH: {
-        struct apple80211_roam_threshold_data *d =
-            static_cast<struct apple80211_roam_threshold_data *>(data);
+        /* Binary-verified IO80211FamilyLegacy GET/SET80 ABI: 12 bytes
+         * (version, threshold, count). */
+        struct rtw89_roam_thresh_abi {
+            uint32_t version;
+            uint32_t threshold;
+            uint32_t count;
+        } __attribute__((packed));
+        static_assert(sizeof(rtw89_roam_thresh_abi) == 12, "ROAM_THRESH ABI");
+        auto *d = static_cast<rtw89_roam_thresh_abi *>(data);
 
-        if (isSet)
-            return kIOReturnUnsupported;
+        if (isSet) {
+            int32_t t = static_cast<int32_t>(d->threshold);
+            if (t < 0)
+                rtw89_glue_set_roam_thresh(static_cast<int8_t>(t));
+            return kIOReturnSuccess;
+        }
         bzero(d, sizeof(*d));
-        d->threshold = 100;
+        d->version = APPLE80211_VERSION;
+        d->threshold = static_cast<uint32_t>(static_cast<int32_t>(rtw89_glue_get_roam_thresh()));
+        d->count = 3;
         return kIOReturnSuccess;
+    }
+    case APPLE80211_IOC_ROAMING: {
+        /* Binary-verified IO80211FamilyLegacy GET/SET190 ABI: 8 bytes. */
+        struct rtw89_roaming_abi {
+            uint32_t version;
+            uint32_t enabled;
+        } __attribute__((packed));
+        static_assert(sizeof(rtw89_roaming_abi) == 8, "ROAMING ABI");
+        auto *d = static_cast<rtw89_roaming_abi *>(data);
+
+        if (isSet) {
+            rtw89_glue_set_roam_enabled(d->enabled != 0);
+            return kIOReturnSuccess;
+        }
+        bzero(d, sizeof(*d));
+        d->version = APPLE80211_VERSION;
+        d->enabled = rtw89_glue_get_roam_enabled() ? 1u : 0u;
+        return kIOReturnSuccess;
+    }
+    case APPLE80211_IOC_ROAM: {
+        /* Binary-verified IO80211FamilyLegacy SET107 / WCLNetManager::setROAM ABI: 20 bytes. */
+        struct rtw89_sta_roam_abi {
+            uint32_t version;
+            uint8_t rcc_channels;
+            uint8_t band;
+            uint8_t use_band;
+            uint8_t channel;
+            uint8_t bssid[6];
+            uint8_t pad[6];
+        } __attribute__((packed));
+        static_assert(sizeof(rtw89_sta_roam_abi) == 20, "ROAM ABI");
+        if (!isSet)
+            return kIOReturnUnsupported;
+        const auto *d = static_cast<const rtw89_sta_roam_abi *>(data);
+        const uint8_t target_chan = d->use_band ? 0u : (d->rcc_channels ? d->channel : 0u);
+        const uint8_t target_band = d->use_band ? d->channel : d->band;
+        const int rc = rtw89_glue_roam(d->bssid, target_chan, target_band);
+        return rc ? -rc : kIOReturnSuccess;
     }
     case APPLE80211_IOC_ROAM_PROFILE:
         if (isSet) {
@@ -2363,7 +2452,6 @@ int RTLAirLink::nativeRequest(bool isSet, int number, void *data)
         return kIOReturnSuccess;
     }
 
-    case APPLE80211_IOC_ROAM:
     case APPLE80211_IOC_WOW_PARAMETERS:
     case APPLE80211_IOC_IE:
         return kIOReturnError;

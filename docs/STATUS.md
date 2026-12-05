@@ -1,6 +1,6 @@
 # RTLAirLink 1.0.0 Verification
 
-The live hardware RF baseline below was verified on a **Realtek RTL8852BE (`10ec:b852`)** running **macOS Tahoe 26 (build 25G241)** and **OpenCore 1.0.9**, paired with an **iPhone 13 (`iPhone14,5`)**, using a ~269 MB test file across HTTP/3 QUIC and HTTP/1.1 TCP, both with router (`en1` on ch 149) and routerless peer-to-peer. **v1.0.0** builds directly on that verified baseline with zero-allocation RX fast-path, tighter `16 ms` RX BA hole recovery, AWDL TX traffic telemetry for firmware/PCIe/CFO/BT-coex tuning, 14-slot contiguous multichannel AWDL (`0x7F7F`), S3 wake fast reconnect, and idle `APPLE80211_IOC_POWERSAVE` LPS wiring — all verified through the full host, ASan/UBSan, ABI, and KPI test suites.
+The live hardware RF baseline below was verified on a **Realtek RTL8852BE (`10ec:b852`)** running **macOS Tahoe 26 (build 25G241)** and **OpenCore 1.0.9**, paired with an **iPhone 13 (`iPhone14,5`)**, using a ~269 MB test file across HTTP/3 QUIC and HTTP/1.1 TCP, both with router (`en1` on ch 149) and routerless peer-to-peer. **v1.0.0** builds directly on that verified baseline with zero-allocation RX fast-path, tighter `16 ms` RX BA hole recovery, AWDL RX HE Capabilities (`GET 570`) + safe 128-MPDU RX BlockAck (`EID 159`, static-CAM verified + hole-watchdog fallback), AWDL TX traffic telemetry, 14-slot contiguous multichannel AWDL (`0x7F7F`), S3 wake fast reconnect, idle `APPLE80211_IOC_POWERSAVE` LPS wiring, and full Mesh Roaming (`802.11k`/`802.11v`/`802.11r` + seamless macOS `IOC_ROAM`) — all verified through the full host, ASan/UBSan, ABI, and KPI test suites.
 
 ## AirDrop (`awdl0`, `transport: "awdl"`, ch 149 802.11ax HE-SU 80 MHz 2×2)
 
@@ -18,9 +18,10 @@ The live hardware RF baseline below was verified on a **Realtek RTL8852BE (`10ec
 ## Automated Host & ABI Gates
 
 All release gates pass in normal and ASan/UBSan modes:
-- `make hosttest` (RTL8852BE `00`/`ff`/fakechip, 160 MHz/EHT wide rounds, SAE kernel crypto, and all 11 other Realtek chip IDs)
+- `make hosttest` (RTL8852BE `00`/`ff`/fakechip, `selftest` including 802.11k/v/r FT crypto & parser checks, 160 MHz/EHT wide rounds, SAE kernel crypto, and all 11 other Realtek chip IDs)
 - `Bridge-Source` source verification, lifecycle audits, and all 5 host test suites
 - `tests/check_raw_tx.py`
-- `tests/check_native.py` (`9,896` link checks + `315` runtime checks + `4` cross-TU ABI cases, including `owly_link_should_coalesce` unit tests)
-- `tests/check_block_ack.py` (6/6 normal + ASan/UBSan, including chip-aware A-MSDU cap, `500 ms` vs `5 s` ADDBA cooldown, default HE-SU boot state, and all 5 per-peer `HE -> VHT80` auto-fallback scenarios)
+- `tests/check_ht.py` (normal + ASan/UBSan + dispatch + feature_off, verifying `GET 154` HT, `GET 214` VHT, and 40-byte `GET 570` HE capability ABI)
+- `tests/native_link_test.c` (`9,899` ASan/UBSan checks including `owly_link_should_coalesce` and TLV 17 VHT + HE Capabilities IE decoding) + `tests/check_platform.py` (`4` cross-TU ABI cases)
+- `tests/check_block_ack.py` (6/6 normal + ASan/UBSan, including chip-aware A-MSDU cap, `500 ms` vs `5 s` ADDBA cooldown, default HE-SU boot state, all 5 per-peer `HE -> VHT80` auto-fallback scenarios, 128-MPDU HE RX BA with ADDBA Extension IE, dynamic BA CAM 64-MPDU clamp, and 8-timeout hole watchdog fallback)
 - `tests/check_p2p_abi.py` (322 vtable words), `check_kpi.py` (515/515 KPI imports), `bind_bridge.py --check`, and `codesign --verify --strict`

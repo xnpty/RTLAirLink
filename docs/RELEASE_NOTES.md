@@ -19,6 +19,12 @@ Native AWDL research, design, and implementation by Anh Tài (xnpty) in Owly/RTL
   - Switches PTA/antenna to 5 GHz FDD (`BTC_WLINK_V0_5G`) when a 2.4 GHz station visits 5 GHz multichannel AWDL (`ch 149`/`44`), preventing Bluetooth TDD chopping during 5 GHz AirDrop with zero H2C overhead on 5 GHz ↔ 5 GHz switches.
 - **Cold-Boot `wifip2pd` Suspend / Event-Pipe Race Fix (`RTLAirLinkFront` + `RTLAirBridge`):**
   - Tracks `APPLE80211_IOC_AWDL_OPER_MODE` (`SET 217`: suspend/resume) and `OwlyAirLinkUserClient` event-pipe registration (`OwlyNativeEventReady` / `OwlyNativeEventGeneration`), deferring `enableAWDL()` while `wifip2pd` is suspended during Wi-Fi `Assoc`/`WaitForIP` or still initializing and resyncing `50 ms` after resume — eliminating cold-boot `awdlEnabled=false` wedges (`No route to host` on `awdl0`, `en1` fallback, or Mac → iPhone `missingEndpoint` failures on APs without early 802.11d Country IEs).
+- **AWDL RX HE Capabilities (`GET 570`) & Safe 128-MPDU RX BlockAck (`EID 159`):**
+  - Exposes binary-verified 40-byte `APPLE80211_IOC_HE_CAPABILITY` (`570`) to `wifip2pd` on AWDL (`80 MHz`, `2SS`, `MCS 0–11`) and parses optional HE Capabilities IEs (`EID 255 / Ext 35`) inside peer TLV 17 frames.
+  - Upgrades AWDL RX BlockAck to IEEE 802.11ax ADDBA Extension IE (`EID 159`) with a 256-MPDU reorder ring capped safely at `128 MPDU` on RTL8852B (`192 KB` DLE FIFO), strict static-BA-CAM verification (clamping to `64 MPDU` if hardware falls back to a 64-bit dynamic BA CAM slot), and an automatic 8-timeout hole watchdog falling back to `64 MPDU`.
+- **Seamless Mesh Roaming (`802.11k` / `802.11v` / `802.11r` + macOS `IOC_ROAM`):**
+  - Implements **802.11k** Neighbor Reports (`EID 70` / `EID 52` 16-AP cache), **802.11v** BSS Transition Management (`EID 127` bit 19, BTM Request/Response with AWDL transfer protection), and **802.11r** Over-the-Air Fast BSS Transition (`FT-PSK` & `FT-SAE`, zero-EAPOL 4-frame handoff with automatic non-FT fallback).
+  - Wires macOS native `APPLE80211_IOC_ROAM` (`107`), `ROAM_THRESH` (`80`, 12-byte ABI), and `ROAMING` (`190`), keeps BSD `en1` UP across same-ESS roams so TCP/SSH/calls stay alive, tracks live connected-AP beacon RSSI via EWMA, uses smart multi-AP (20 s targeted channel scan) vs single-AP (120 s backoff) scanning, supports `-rtw89noroam` opt-out, and exposes full roaming telemetry in `ioreg`.
 
 ## Highlights Carried from v0.5.1 & v0.5.0
 

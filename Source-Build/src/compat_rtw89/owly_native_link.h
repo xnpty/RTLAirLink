@@ -33,6 +33,8 @@ struct owly_link_peer {
     bool has_vht_cap;
     uint32_t vht_cap_info;
     uint16_t vht_rx_mcs_map, vht_tx_mcs_map;
+    bool has_he_cap;
+    uint16_t he_rx_mcs_80, he_tx_mcs_80;
     uint16_t next_seq, consistent;
     uint8_t outliers;  /* samples ignored in a row while the clock held */
     uint64_t last_rx_us, clock_rx_us, anchor_us, last_mif_rx_us, last_data_rx_us;

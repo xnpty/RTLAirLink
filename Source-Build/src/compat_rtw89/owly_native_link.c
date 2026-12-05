@@ -233,6 +233,11 @@ bool owly_link_observe(struct owly_native_link *s,const uint8_t *raw,size_t n,ui
         p->vht_rx_mcs_map=d.vht_rx_mcs_map;
         p->vht_tx_mcs_map=d.vht_tx_mcs_map;
     }
+    if(d.has_he_cap) {
+        p->has_he_cap=true;
+        p->he_rx_mcs_80=d.he_rx_mcs_80;
+        p->he_tx_mcs_80=d.he_tx_mcs_80;
+    }
     /* iOS sends MIFs with this field zero while keeping the same master.
      * A frame heard on the AP channel does not locate the master's channel. */
     if(channel_ok(d.master_channel))p->master_channel=d.master_channel;

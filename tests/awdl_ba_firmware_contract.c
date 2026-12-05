@@ -59,6 +59,7 @@ static void rtw89_core_release_bit_map(unsigned long *map,u8 i){*map&=~(1ul<<i);
 static bool fail_alloc;
 static int tx_result;
 static unsigned allocations,frees,h2cs;
+static struct rtw89_h2c_ba_cam last_h2c;
 static struct sk_buff *rtw89_fw_h2c_alloc_skb_with_hdr(struct rtw89_dev *d,u32 n)
 {(void)d;assert(n==sizeof(struct rtw89_h2c_ba_cam));if(fail_alloc)return NULL;++allocations;return calloc(1,sizeof(struct sk_buff));}
 static void skb_put(struct sk_buff *s,u32 n){assert(s && n==sizeof(s->payload));}
@@ -66,7 +67,7 @@ static void *skb_data(struct sk_buff *s){return &s->payload;}
 static void rtw89_h2c_pkt_set_hdr(struct rtw89_dev *d,struct sk_buff *s,int a,int b,int c,int e,int f,int g,u32 n)
 {(void)d;(void)a;(void)b;(void)c;(void)e;(void)f;(void)g;assert(s && n==sizeof(s->payload));}
 static int rtw89_h2c_tx(struct rtw89_dev *d,struct sk_buff *s,bool wait)
-{(void)d;assert(s && !wait);++h2cs;if(tx_result)return tx_result;free(s);++frees;return 0;}
+{(void)d;assert(s && !wait);last_h2c=s->payload;++h2cs;if(tx_result)return tx_result;free(s);++frees;return 0;}
 static void dev_kfree_skb_any(struct sk_buff *s){free(s);++frees;}
 /* Generated from actual core.c/fw.c by check_block_ack.py. The only lexical
  * adaptation maps skb->data to this harness's payload storage. */
@@ -81,7 +82,10 @@ int main(void)
  INIT_LIST_HEAD(&ap.ba_cam_list);INIT_LIST_HEAD(&peer.ba_cam_list);
  struct ieee80211_ampdu_params a={.tid=0,.ssn=100,.buf_size=64};
  assert(!rtw89_fw_h2c_ba_cam(&d,&vif,&ap,true,&a));
- a.tid=5;assert(!rtw89_fw_h2c_ba_cam(&d,&vif,&ap,true,&a));
+ assert(((last_h2c.w0 & RTW89_H2C_BA_CAM_W0_BMAP_SIZE) >> 15) == 0u);
+ a.tid=5;a.buf_size=256;assert(!rtw89_fw_h2c_ba_cam(&d,&vif,&ap,true,&a));
+ assert(((last_h2c.w0 & RTW89_H2C_BA_CAM_W0_BMAP_SIZE) >> 15) == 4u);
+ a.buf_size=64;
  assert(entries(&ap)==2 && h2cs==2 && d.cam_info.ba_cam_map[0]==3);
  /* Both static entries occupied by an AP: TID1 intentionally succeeds
   * without a static reservation or an H2C. The chip handles it dynamically. */

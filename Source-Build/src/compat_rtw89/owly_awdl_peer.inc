@@ -24,12 +24,17 @@ struct owly_peer_caps {
  bool has_vht_cap;
  uint32_t vht_cap_info;
  uint16_t vht_rx_mcs_map;
+ bool has_he_cap;
+ uint16_t he_rx_mcs_80;
 };
 struct owly_awdl_radio_peer {
  struct ieee80211_sta *sta;enum ieee80211_sta_state state;bool blocked;
  uint8_t mac[6],own[6];uint16_t ba_map;
  bool rx_cam_seen;
  uint8_t rx_cam_mac_id;
+ uint16_t rx_ba_window;
+ bool rx_ba_he_ext, rx_ba_fallback;
+ uint16_t rx_ba_holes;
  struct owly_ba_request requests[16];struct owly_ba_ring reorder[16];
  /* Cached capabilities for immediate rate fallback outside the 200ms sweep. */
  struct owly_peer_caps last_caps;
@@ -169,6 +174,20 @@ static void owly_peer_clear_delivery(void)
  while(owly_peer_ready_count){owly_peer_bad(&q,owly_peer_ready[owly_peer_ready_head].skb);owly_peer_ready_head=(owly_peer_ready_head+1u)%OWLY_PEER_READY_SIZE;--owly_peer_ready_count;}
  spin_unlock(&owly_peer_lock);owly_peer_queues_finish(&q);
 }
+static void owly_peer_timeout_tid_locked(struct owly_awdl_radio_peer *p, unsigned t,
+                                         uint64_t now, struct owly_peer_packet_queues *q)
+{
+ const uint16_t before = p->reorder[t].stored;
+ owly_ba_timeout(&p->reorder[t], now, owly_peer_good, q);
+ if (p->reorder[t].stored < before && p->rx_ba_window > OWLY_BA_WINDOW &&
+     !p->rx_ba_fallback && ++p->rx_ba_holes >= 8u) {
+  p->rx_ba_fallback = true;
+  if (p->sta)
+   p->sta->max_rx_aggregation_subframes = OWLY_BA_WINDOW;
+  IOLog("RTLAirLink AWDL RX BA HE fallback -> 64 MPDU (holes=%u)\n",
+        (unsigned)p->rx_ba_holes);
+ }
+}
 static void owly_peer_reorder_run(struct work_struct *work)
 {
  (void)work;
@@ -180,7 +199,7 @@ static void owly_peer_reorder_run(struct work_struct *work)
   for(unsigned i=0;i<OWLY_RADIO_PEERS;i++)
    for(unsigned t=0;t<16;t++)
     if(owly_radio_peers[i].ba_map&(1u<<t)){
-     owly_ba_timeout(&owly_radio_peers[i].reorder[t],now,owly_peer_good,&q);
+     owly_peer_timeout_tid_locked(&owly_radio_peers[i],t,now,&q);
      if(owly_radio_peers[i].reorder[t].stored)still_stored=true;
     }
  }
@@ -346,6 +365,39 @@ static unsigned owly_peer_fill_tx_qos(struct owly_link_tx_qos_peer out[OWLY_RADI
  }
  return n;
 }
+static void owly_peer_refresh_rx_ba_diag_locked(struct owly_awdl_radio_peer *p)
+{
+ uint16_t win = 0u;
+ bool ext = false;
+ for (unsigned t = 0; t < 16u; ++t) {
+  if (!(p->ba_map & (1u << t)))
+   continue;
+  if (p->requests[t].window > win)
+   win = p->requests[t].window;
+  if (p->requests[t].has_ext || p->requests[t].window > OWLY_BA_WINDOW || p->applied_he)
+   ext = true;
+ }
+ p->rx_ba_window = win;
+ p->rx_ba_he_ext = ext;
+}
+static void owly_peer_rx_diag(uint16_t *rx_ba_window, bool *rx_ba_he_ext)
+{
+ uint16_t win = 0u;
+ bool ext = false;
+ spin_lock(&owly_peer_lock);
+ for (unsigned i = 0; i < OWLY_RADIO_PEERS; ++i) {
+  const struct owly_awdl_radio_peer *p = &owly_radio_peers[i];
+  if (!p->sta || p->blocked || !p->ba_map)
+   continue;
+  if (p->rx_ba_window > win)
+   win = p->rx_ba_window;
+  if (p->rx_ba_he_ext)
+   ext = true;
+ }
+ spin_unlock(&owly_peer_lock);
+ if (rx_ba_window) *rx_ba_window = win;
+ if (rx_ba_he_ext) *rx_ba_he_ext = ext;
+}
 static void owly_peer_tx_diag(uint8_t *tx_ba_state, bool *tx_ba_amsdu,
                               bool *tx_amsdu_fallback, bool *tx_he_enabled,
                               uint8_t *tx_peer_mode, uint8_t *tx_peer_mcs,
@@ -466,18 +518,19 @@ static void owly_peer_tx_amsdu_note(bool acked)
   IOLog("RTLAirLink AWDL TX A-MSDU: initial A-MSDUs not ACKed; falling back to single-MSDU\n");
  }
 }
-static int owly_peer_ba_firmware(struct owly_awdl_radio_peer *p,unsigned tid,bool start,uint16_t ssn,uint16_t window,bool amsdu)
+static int owly_peer_ba_firmware(struct owly_awdl_radio_peer *p,unsigned tid,bool start,uint16_t ssn,uint16_t window,bool amsdu,bool *static_cam)
 {
  struct rtw89_sta *rs=sta_to_rtwsta(p->sta);struct rtw89_sta_link *sl=rs->links[p->sta->deflink.link_id];
  struct rtw89_dev *dev=glue_hw()->priv;
  struct ieee80211_ampdu_params a={.sta=p->sta,.tid=(u16)tid,.ssn=ssn,.buf_size=window,.amsdu=amsdu};
  struct rtw89_ba_cam_entry *entry;bool found=false;int rc;lockdep_assert_wiphy(glue_hw()->wiphy);
+ if(static_cam)*static_cam=false;
  if(!sl || tid>=16 || dev->chip->chip_id!=RTL8852B)return -EOPNOTSUPP;
  /* Preserve H2C errors. Upstream intentionally returns success when static
   * BA CAM is full: RTL8852B can create dynamic entries automatically.
   * A missing static entry is only an error without that hardware fallback. */
  rc=rtw89_fw_h2c_ba_cam(dev,sl->rtwvif_link,sl,start,&a);
- if(!rc && start){list_for_each_entry(entry,&sl->ba_cam_list,list)if(entry->tid==tid){found=true;break;}if(!found && !dev->chip->bacam_dynamic_num)rc=-ENOSPC;}
+ if(!rc && start){list_for_each_entry(entry,&sl->ba_cam_list,list)if(entry->tid==tid){found=true;break;}if(static_cam)*static_cam=found;if(!found && !dev->chip->bacam_dynamic_num)rc=-ENOSPC;}
  if(rc && start){const int undo=rtw89_fw_h2c_ba_cam(dev,sl->rtwvif_link,sl,false,&a);if(undo)p->blocked=true;}
  if(rc && !start)p->blocked=true;
  if(!rc)rtw89_core_tid_rx_stats_ctrl(dev,rs,&a,start);
@@ -491,7 +544,7 @@ static void owly_peer_drop(struct owly_awdl_radio_peer *p)
  const uint16_t active=p->ba_map;p->ba_map=0;
  for(unsigned t=0;t<16;t++)owly_ba_clear(&p->reorder[t],owly_peer_bad,&q);
  spin_unlock(&owly_peer_lock);owly_peer_queues_finish(&q);
- for(unsigned t=0;t<16;t++)if(active&(1u<<t))if(owly_peer_ba_firmware(p,t,false,0,0,false))owly_peer_fault=true;
+ for(unsigned t=0;t<16;t++)if(active&(1u<<t))if(owly_peer_ba_firmware(p,t,false,0,0,false,NULL))owly_peer_fault=true;
  owly_peer_tx_ba_stop(p, true);
  rtw89_m80211_sta_purge_txqs(p->sta);
  if(local->ops->flush)local->ops->flush(hw,owly_core04c_vif,BIT(hw->queues)-1,false);
@@ -549,6 +602,7 @@ static void owly_peer_apply_rates(struct owly_awdl_radio_peer *p,
   sta->deflink.ht_cap.mcs.rx_mask[0] = mcs0;
   sta->deflink.ht_cap.ampdu_factor = caps->ht_ampdu_params & 3u;
   sta->deflink.ht_cap.ampdu_density = (caps->ht_ampdu_params >> 2) & 7u;
+  sta->max_rx_aggregation_subframes = OWLY_BA_WINDOW;
   p->applied_bw = 20u; p->applied_nss = 1u; p->applied_vht = false;
   spin_lock(&owly_peer_lock);
   p->applied_he = false;
@@ -636,24 +690,33 @@ static void owly_peer_apply_rates(struct owly_awdl_radio_peer *p,
      sta->deflink.vht_cap.vht_supported && ch->band == NL80211_BAND_5GHZ) {
   uint16_t he_mcs_map = 0xffffu;
   for (unsigned s = 0; s < nss && s < 8u; ++s) {
-   he_mcs_map = (uint16_t)((he_mcs_map & ~(3u << (s * 2u))) |
-       ((uint16_t)IEEE80211_HE_MCS_SUPPORT_0_11 << (s * 2u)));
+   uint16_t m = IEEE80211_HE_MCS_SUPPORT_0_11;
+   if (caps->has_he_cap) {
+    const uint16_t pm = (uint16_t)((caps->he_rx_mcs_80 >> (s * 2u)) & 3u);
+    if (pm == 3u) continue;
+    if (pm < m) m = pm;
+   }
+   he_mcs_map = (uint16_t)((he_mcs_map & ~(3u << (s * 2u))) | (m << (s * 2u)));
   }
-  sta->deflink.he_cap.has_he = true;
-  sta->deflink.he_cap.he_cap_elem.phy_cap_info[0] =
-      IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G;
-  sta->deflink.he_cap.he_cap_elem.phy_cap_info[1] =
-      IEEE80211_HE_PHY_CAP1_LDPC_CODING_IN_PAYLOAD |
-      IEEE80211_HE_PHY_CAP1_HE_LTF_AND_GI_FOR_HE_PPDUS_0_8US;
-  if (vht_cap & IEEE80211_VHT_CAP_RXSTBC_MASK)
-   sta->deflink.he_cap.he_cap_elem.phy_cap_info[2] =
-       IEEE80211_HE_PHY_CAP2_STBC_RX_UNDER_80MHZ;
-  sta->deflink.he_cap.he_cap_elem.phy_cap_info[9] =
-      (uint8_t)(IEEE80211_HE_PHY_CAP9_NOMINAL_PKT_PADDING_16US <<
-                IEEE80211_HE_PHY_CAP9_NOMINAL_PKT_PADDING_POS);
-  sta->deflink.he_cap.he_mcs_nss_supp.rx_mcs_80 = cpu_to_le16(he_mcs_map);
-  sta->deflink.he_cap.he_mcs_nss_supp.tx_mcs_80 = cpu_to_le16(he_mcs_map);
+  if ((he_mcs_map & 3u) != 3u) {
+   sta->deflink.he_cap.has_he = true;
+   sta->deflink.he_cap.he_cap_elem.phy_cap_info[0] =
+       IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G;
+   sta->deflink.he_cap.he_cap_elem.phy_cap_info[1] =
+       IEEE80211_HE_PHY_CAP1_LDPC_CODING_IN_PAYLOAD |
+       IEEE80211_HE_PHY_CAP1_HE_LTF_AND_GI_FOR_HE_PPDUS_0_8US;
+   if (vht_cap & IEEE80211_VHT_CAP_RXSTBC_MASK)
+    sta->deflink.he_cap.he_cap_elem.phy_cap_info[2] =
+        IEEE80211_HE_PHY_CAP2_STBC_RX_UNDER_80MHZ;
+   sta->deflink.he_cap.he_cap_elem.phy_cap_info[9] =
+       (uint8_t)(IEEE80211_HE_PHY_CAP9_NOMINAL_PKT_PADDING_16US <<
+                 IEEE80211_HE_PHY_CAP9_NOMINAL_PKT_PADDING_POS);
+   sta->deflink.he_cap.he_mcs_nss_supp.rx_mcs_80 = cpu_to_le16(he_mcs_map);
+   sta->deflink.he_cap.he_mcs_nss_supp.tx_mcs_80 = cpu_to_le16(he_mcs_map);
+  }
  }
+ sta->max_rx_aggregation_subframes = (sta->deflink.he_cap.has_he && !p->rx_ba_fallback) ?
+     OWLY_RX_BA_HE_SAFE_WINDOW : OWLY_BA_WINDOW;
 
  p->applied_bw = eff_bw;
  p->applied_nss = nss;
@@ -951,6 +1014,8 @@ static void owly_peer_tick(struct ieee80211_channel *ch)
   observed[count].caps.has_vht_cap=p->has_vht_cap;
   observed[count].caps.vht_cap_info=p->vht_cap_info;
   observed[count].caps.vht_rx_mcs_map=p->vht_rx_mcs_map;
+  observed[count].caps.has_he_cap=p->has_he_cap;
+  observed[count].caps.he_rx_mcs_80=p->he_rx_mcs_80;
   observed[count++].action_rssi=owly_link_peer_action_rssi(p,now);
  }
  spin_unlock(&owly_link_lock);
@@ -1047,7 +1112,7 @@ static void owly_peer_tick(struct ieee80211_channel *ch)
      now - owly_peer_reorder_sweep_us >= 2000u) {
   owly_peer_reorder_sweep_us = now;
   spin_lock(&owly_peer_lock);
-  for(unsigned i=0;i<4;i++)for(unsigned t=0;t<16;t++)if(owly_radio_peers[i].ba_map&(1u<<t))owly_ba_timeout(&owly_radio_peers[i].reorder[t],now,owly_peer_good,&q);
+  for(unsigned i=0;i<4;i++)for(unsigned t=0;t<16;t++)if(owly_radio_peers[i].ba_map&(1u<<t))owly_peer_timeout_tid_locked(&owly_radio_peers[i],t,now,&q);
   spin_unlock(&owly_peer_lock);owly_peer_queues_finish(&q);
  }
  for(unsigned done=0;done<8;done++){
@@ -1062,11 +1127,15 @@ static void owly_peer_tick(struct ieee80211_channel *ch)
   const bool stale=c.generation!=generation || check_us<c.received ||
     check_us-c.received>OWLY_LINK_PEER_TTL_US || !known;
   if(!stale && !due)break;
-  struct owly_ba_request r;uint8_t response[33];int rc=0;uint16_t status=37;struct owly_awdl_radio_peer *p=owly_peer_find(c.bytes+10);
+  struct owly_ba_request r;uint8_t response[36];int rc=0;uint16_t status=37;struct owly_awdl_radio_peer *p=owly_peer_find(c.bytes+10);
   if(!stale && owly_ba_parse(c.bytes,c.length,own,&r) && p && !p->blocked){
    if(r.action==0){
     const unsigned tid = r.tid;
     const uint16_t tid_bit = (uint16_t)(1u << tid);
+    const bool rx_he = owly_peer_he && p->applied_he && !p->rx_ba_fallback;
+    const uint16_t max_rx_win = rx_he ? OWLY_RX_BA_HE_SAFE_WINDOW : OWLY_BA_WINDOW;
+    if (!r.window || r.window > max_rx_win)
+     r.window = max_rx_win;
     const struct owly_ba_request *old = &p->requests[tid];
     const struct rtw89_sta_link *sta_link = sta_to_rtwsta(p->sta)->links[p->sta->deflink.link_id];
     const int sta_mac_id = sta_link ? sta_link->mac_id : -1;
@@ -1093,16 +1162,23 @@ static void owly_peer_tick(struct ieee80211_channel *ch)
      status = 0;
     } else {
      if (active)
-      rc = owly_peer_ba_firmware(p, tid, false, 0, 0, false);
+      rc = owly_peer_ba_firmware(p, tid, false, 0, 0, false, NULL);
      /* A BA CAM keyed to a different MAC ID cannot acknowledge this RX
       * stream. Decline ADDBA so the peer can continue with ordinary ACKs. */
      if (!rc && matching_cam) {
-      rc = owly_peer_ba_firmware(p, tid, true, r.ssn, r.window, (r.capability & 1u) != 0);
+      bool static_cam = false;
+      rc = owly_peer_ba_firmware(p, tid, true, r.ssn, r.window, (r.capability & 1u) != 0, &static_cam);
       if (!rc) {
+       /* RTL8852B dynamic BA CAM entries only track 64-bit bitmaps; never
+        * advertise >64 unless a static BA CAM entry with BMAP_SIZE=4 was bound. */
+       if (!static_cam && r.window > OWLY_BA_WINDOW)
+        r.window = OWLY_BA_WINDOW;
        spin_lock(&owly_peer_lock);
        owly_ba_start(&p->reorder[tid], r.ssn, r.window);
        p->requests[tid] = r;
        p->ba_map |= tid_bit;
+       p->rx_ba_holes = 0;
+       owly_peer_refresh_rx_ba_diag_locked(p);
        spin_unlock(&owly_peer_lock);
        status = 0;
        if (tid == 0u && p->tx_ba_state == OWLY_TX_BA_OPERATIONAL &&
@@ -1115,10 +1191,13 @@ static void owly_peer_tick(struct ieee80211_channel *ch)
      }
     }
     if(!owly_peer_reply_due(&c))break; /* H2C may cross the end of a shared AW. */
-    owly_ba_response(c.bytes,own,&r,status,owly_control_sequence++,response);const int tx=owly_sync_submit(ch,response,33,false);
-    IOLog("OWLY AWDL BlockAck: tid=%u token=%u ssn=%u window=%u amsdu=%u status=%u firmware=%d tx=%d "
+    const size_t resp_len = owly_ba_response_he(c.bytes,own,&r,status,owly_control_sequence++,
+                                                rx_he && r.window > OWLY_BA_WINDOW,response);
+    const int tx=owly_sync_submit(ch,response,resp_len,false);
+    IOLog("OWLY AWDL BlockAck: tid=%u token=%u ssn=%u window=%u ext=%u amsdu=%u status=%u firmware=%d tx=%d "
           "rx_mac_id=%d sta_mac_id=%d delay_us=%llu\n",
-     (unsigned)r.tid,(unsigned)r.token,(unsigned)r.ssn,(unsigned)r.window,(unsigned)(r.capability&1u),(unsigned)status,rc,tx,
+     (unsigned)r.tid,(unsigned)r.token,(unsigned)r.ssn,(unsigned)r.window,(unsigned)(resp_len>33u),
+     (unsigned)(r.capability&1u),(unsigned)status,rc,tx,
      rx_mac_id,sta_mac_id,
      (unsigned long long)(glue_now_us()-c.received));
     if(tx==-ENOMEM || tx==-ENOSPC || tx==-EBUSY)break;
@@ -1177,8 +1256,8 @@ static void owly_peer_tick(struct ieee80211_channel *ch)
    }else if(r.action==2 && r.initiator){
     const unsigned tid=r.tid;spin_lock(&owly_peer_lock);const bool active=p->ba_map&(1u<<tid);p->ba_map&=~(1u<<tid);
     while(p->reorder[tid].active && p->reorder[tid].stored)owly_ba_advance(&p->reorder[tid],owly_peer_good,&q);
-    owly_ba_clear(&p->reorder[tid],owly_peer_bad,&q);spin_unlock(&owly_peer_lock);owly_peer_queues_finish(&q);
-    if(active)(void)owly_peer_ba_firmware(p,tid,false,0,0,false);
+    owly_ba_clear(&p->reorder[tid],owly_peer_bad,&q);owly_peer_refresh_rx_ba_diag_locked(p);spin_unlock(&owly_peer_lock);owly_peer_queues_finish(&q);
+    if(active)(void)owly_peer_ba_firmware(p,tid,false,0,0,false,NULL);
    }else if(r.action==2 && !r.initiator && r.tid==0){
     owly_peer_tx_ba_stop(p,false);
     IOLog("RTLAirLink AWDL TX BlockAck deleted by peer\n");
