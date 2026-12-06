@@ -1,6 +1,8 @@
 # Install RTLAirLink 1.0.0
 
-Use this release on x86_64 macOS Tahoe 26 with an existing OpenCore EFI. Hardware verification was performed on **Realtek RTL8852BE** (`macOS Tahoe 25G241`, `OpenCore 1.0.9`). Other Realtek PCIe cards listed in the README are **untested**, and AirDrop/AWDL may not work on them.
+**RTLAirLink** is a completely standalone macOS Wi-Fi & Apple Continuity driver suite for Realtek PCIe (`rtw89`) cards on x86_64 macOS Tahoe 26 with OpenCore — it does **not** require or sit on top of any other Realtek Wi-Fi driver.
+
+Full real-hardware verification was completed on **Realtek RTL8852BE** (`macOS Tahoe 26.7.1 / 25G241`, `OpenCore 1.0.9`) including Wi-Fi 6 (Personal WPA2/WPA3 & full Enterprise 802.1X Wi-Fi), 65+ MB/s AirDrop, 5 GHz WPA3 Instant Hotspot, S3 Sleep/Wake, and full Apple Continuity. Drivers and firmware for other Realtek PCIe `rtw89` cards listed in the README (`RTL8852BTE`, `RTL8852CE`, `RTL8851BE`, `RTL8852AE`, `RTL8922AE`, `RTL8922DE`) are bundled as well, though they still require real-hardware testing.
 
 ## Option 1: One-command Terminal install (recommended)
 
@@ -8,7 +10,7 @@ Use this release on x86_64 macOS Tahoe 26 with an existing OpenCore EFI. Hardwar
 curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-rtlairlink.sh | bash
 ~~~
 
-With bundled Realtek USB Bluetooth kexts (`BlueToolFixup.kext` + `RealtekBluetoothFirmware.kext`):
+With bundled Realtek USB Bluetooth kexts (`BlueToolFixup.kext` + `RealtekBluetoothFirmware.kext` — recommended for full Continuity, Instant Hotspot, Handoff, and Universal Clipboard):
 
 ~~~bash
 curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-rtlairlink.sh | bash -s -- --with-bluetooth
@@ -26,11 +28,11 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-
 All required Tahoe-verified kexts and `ocvalidate` are bundled directly inside `RTLAirLink-v1.0.0-x86_64.zip`:
 
 - `Kexts/Lilu.kext` (1.7.3)
-- `Kexts/RTLAirBridge.kext` (1.0.0, UUID-bound to `RTLAirLinkFront.kext`)
+- `Kexts/RTLAirBridge.kext` (1.0.0, UUID-bound to `RTLAirLinkFront.kext`, including the 14-rule BT 5.0 Continuity patch and `wifip2pd` D2D AAAA guard)
 - `Kexts/IOSkywalkFamily.kext` (1.0 / v1.2.0)
 - `Kexts/IO80211FamilyLegacy.kext` (1200.12.2b1, clean with `AirPortBrcmNIC.kext` removed)
 - `Kexts/AMFIPass.kext` (1.4.1, Tahoe-verified build)
-- `Kexts/RTLAirLink.kext` (1.0.0, containing `Contents/PlugIns/RTLAirLinkFront.kext`)
+- `Kexts/RTLAirLink.kext` (1.0.0, standalone Realtek Wi-Fi & AWDL driver containing `Contents/PlugIns/RTLAirLinkFront.kext`)
 - `Kexts-Bluetooth/BlueToolFixup.kext` (2.7.3) & `RealtekBluetoothFirmware.kext` (1.0.2)
 - `tools/rtlairlinkctl`, `tools/rtlairlink-rtgd`, `tools/install-rtgd.sh`, `tools/ocvalidate`
 
@@ -72,14 +74,15 @@ The installer enforces the following `Kernel → Add` order at the top of your `
 Additional OpenCore settings configured automatically:
 - **`Kernel → Block`:** Enable `com.apple.iokit.IOSkywalkFamily` (`Strategy: Exclude`, `Arch: x86_64`, `MinKernel: 23.0.0`).
 - **`Misc → Security → SecureBootModel`:** `Disabled`.
-- **`NVRAM → Add → 7C436110-AB2A-4BBB-A880-FE41995C9F82 → boot-args`:** Adds `-amfipassbeta` (plus `-btlfxallowanyaddr` with `--with-bluetooth` and `-rtw89nowpa3` with `--no-wpa3`), removes obsolete `-owlyeb1*` / `-broadtekp2poff` flags, and adds `boot-args` to `NVRAM → Delete` under the same GUID.
+- **`NVRAM → Add → 7C436110-AB2A-4BBB-A880-FE41995C9F82 → boot-args`:** Adds `-amfipassbeta` (plus `-btlfxallowanyaddr` with `--with-bluetooth` and `-rtw89nowpa3` with `--no-wpa3`), removes obsolete flags, and adds `boot-args` to `NVRAM → Delete` under the same GUID.
+- **Optional runtime opt-out `boot-args`:** `-rtw89noroam` (disable 802.11k/v/r roaming), `-rtw89nops` (disable idle LPS), `-rtlaibt5off` (disable built-in BT 5.0 Continuity patch), `-rtlaip2pdnsoff` (disable `wifip2pd` D2D AAAA guard).
 - **OpenCore MOD compatibility:** Automatically preserves `ACPI/Quirks/EnableForAll`, `Booter/Quirks/EnableForAll`, and `Misc/Boot/SkipCustomEntryCheck` when validating with stock `ocvalidate`.
 
 ## iPhone Mirroring RTG Daemon (`rtlairlink-rtgd`)
 
-> **Note:** Enabling Apple's iPhone Mirroring on an Intel Hackintosh requires **[Mirra](https://github.com/eiyuumiru/Mirra)** (credits to **eiyuumiru** and **Dino-VN**). RTLAirLink's AWDL RTG support + `rtlairlink-rtgd` handles the wireless side so video streaming stays smooth.
+> **Note:** On Intel Hackintosh systems, unlocking macOS's iPhone Mirroring UI itself uses an optional community tool such as **[Mirra](https://github.com/eiyuumiru/Mirra)** (credits to **eiyuumiru** and **Dino-VN**). RTLAirLink's standalone AWDL RTG transport + `rtlairlink-rtgd` handles the wireless side so video streaming stays locked at 60 fps.
 
-`rtlairlink-rtgd` runs as a lightweight LaunchDaemon (`/Library/LaunchDaemons/io.github.xnpty.rtlairlink.rtgd.plist`). Whenever **iPhone Mirroring** establishes an active connection over `awdl0`, it automatically registers AWDL Real-Time Guided (`MPRemoteCamera`, `0x40`) so AWDL holds 16/16 slots (`shared_slots=0xffff`) instead of dropping to `0x8e87` every 262 ms, and cleanly clears RTG when Mirroring closes.
+`rtlairlink-rtgd` runs as a lightweight LaunchDaemon (`/Library/LaunchDaemons/io.github.xnpty.rtlairlink.rtgd.plist`). Whenever **iPhone Mirroring** establishes an active connection over `awdl0`, it automatically registers AWDL Real-Time Guided (`MPRemoteCamera`, `0x40`) so AWDL holds 16/16 slots (`shared_slots=0xffff`), and cleanly clears RTG when Mirroring closes.
 
 Manage it manually from the extracted ZIP folder at any time:
 

@@ -57,41 +57,138 @@ void RTLAirLink::cfgWrite(void *ctx, unsigned int offset, unsigned int width,
  * case on this machine (macOS has no AMD-Vi support) and on Intel hackintoshes
  * run with DisableIoMapper.
  */
+static const size_t kDmaCacheSize[2] = { 4096, 8192 };
+static const unsigned int kDmaCacheCap[2] = { 128, 384 };
+
 void *RTLAirLink::dmaAlloc(void *ctx, size_t size, uint64_t *busAddr, void **cookie)
 {
+    RTLAirLink *me = static_cast<RTLAirLink *>(ctx);
+    DmaCacheEntry *entry = nullptr;
     IOBufferMemoryDescriptor *desc;
     IOByteCount segLen = 0;
     addr64_t phys;
+    size_t allocSize = size;
+    uint8_t bucket = 0xff;
+
+    if (!size)
+        return nullptr;
+
+    if (me && me->_dmaCacheLock) {
+        if (size <= kDmaCacheSize[0]) {
+            bucket = 0;
+            allocSize = kDmaCacheSize[0];
+        } else if (size <= kDmaCacheSize[1]) {
+            bucket = 1;
+            allocSize = kDmaCacheSize[1];
+        }
+        if (bucket < kDmaCacheBuckets) {
+            IOSimpleLockLock(me->_dmaCacheLock);
+            entry = me->_dmaCache[bucket];
+            if (entry) {
+                me->_dmaCache[bucket] = entry->next;
+                me->_dmaCacheCount[bucket]--;
+            }
+            IOSimpleLockUnlock(me->_dmaCacheLock);
+            if (entry) {
+                entry->next = nullptr;
+                *busAddr = entry->bus;
+                *cookie = entry;
+                return entry->virt;
+            }
+        }
+    }
+
+    entry = static_cast<DmaCacheEntry *>(IOMalloc(sizeof(*entry)));
+    if (!entry)
+        return nullptr;
 
     desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
         kernel_task, kIODirectionInOut | kIOMemoryPhysicallyContiguous,
-        size, 0x00000000FFFFF000ULL);
-    if (!desc)
+        allocSize, 0x00000000FFFFF000ULL);
+    if (!desc) {
+        IOFree(entry, sizeof(*entry));
         return nullptr;
+    }
 
     if (desc->prepare() != kIOReturnSuccess) {
         desc->release();
+        IOFree(entry, sizeof(*entry));
         return nullptr;
     }
 
     phys = desc->getPhysicalSegment(0, &segLen);
-    if (!phys || segLen < size) {
+    if (!phys || segLen < allocSize) {
         desc->complete();
         desc->release();
+        IOFree(entry, sizeof(*entry));
         return nullptr;
     }
 
+    entry->next = nullptr;
+    entry->desc = desc;
+    entry->virt = desc->getBytesNoCopy();
+    entry->bus = phys;
+    entry->bucket = bucket;
+
     *busAddr = phys;
-    *cookie = desc;
-    return desc->getBytesNoCopy();
+    *cookie = entry;
+    return entry->virt;
 }
 
 void RTLAirLink::dmaFree(void *ctx, void *cookie)
 {
-    IOBufferMemoryDescriptor *desc = static_cast<IOBufferMemoryDescriptor *>(cookie);
+    RTLAirLink *me = static_cast<RTLAirLink *>(ctx);
+    DmaCacheEntry *entry = static_cast<DmaCacheEntry *>(cookie);
 
-    desc->complete();
-    desc->release();
+    if (!entry)
+        return;
+
+    if (entry->bucket < kDmaCacheBuckets && me && me->_dmaCacheLock) {
+        const uint8_t b = entry->bucket;
+        bool cached = false;
+
+        IOSimpleLockLock(me->_dmaCacheLock);
+        if (me->_dmaCacheCount[b] < kDmaCacheCap[b]) {
+            entry->next = me->_dmaCache[b];
+            me->_dmaCache[b] = entry;
+            me->_dmaCacheCount[b]++;
+            cached = true;
+        }
+        IOSimpleLockUnlock(me->_dmaCacheLock);
+        if (cached)
+            return;
+    }
+
+    entry->desc->complete();
+    entry->desc->release();
+    IOFree(entry, sizeof(*entry));
+}
+
+void RTLAirLink::drainDmaCache()
+{
+    DmaCacheEntry *heads[kDmaCacheBuckets] = {};
+
+    if (!_dmaCacheLock)
+        return;
+
+    IOSimpleLockLock(_dmaCacheLock);
+    for (unsigned int b = 0; b < kDmaCacheBuckets; b++) {
+        heads[b] = _dmaCache[b];
+        _dmaCache[b] = nullptr;
+        _dmaCacheCount[b] = 0;
+    }
+    IOSimpleLockUnlock(_dmaCacheLock);
+
+    for (unsigned int b = 0; b < kDmaCacheBuckets; b++) {
+        DmaCacheEntry *e = heads[b];
+        while (e) {
+            DmaCacheEntry *next = e->next;
+            e->desc->complete();
+            e->desc->release();
+            IOFree(e, sizeof(*e));
+            e = next;
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -412,8 +509,11 @@ bool RTLAirLink::start(IOService *provider)
     _commandLock = IOLockAlloc();
     if (!_commandLock)
         return false;
+    _dmaCacheLock = IOSimpleLockAlloc();
+    if (!_dmaCacheLock)
+        return false;
 #if defined(OWLY_ABI6_FRONT_BRIDGE) && OWLY_ABI6_FRONT_BRIDGE
-    _owlyRxGateLock = IOLockAlloc();
+    _owlyRxGateLock = IOSimpleLockAlloc();
     if (!_owlyRxGateLock)
         return false; /* free() releases _commandLock and surviving resources */
     owly_abi6_gate_init(&_owlyRxGate); /* CLOSED until front is fully connected */
@@ -449,18 +549,7 @@ bool RTLAirLink::start(IOService *provider)
     _pciOpen = true;
 
     /* A device nobody has driven yet may have been left in D3. */
-    IOByteCount pmCap = 0;
-    if (_pci->extendedFindPCICapability(kIOPCIPowerManagementCapability, &pmCap) && pmCap) {
-        UInt16 pmcsr = _pci->extendedConfigRead16(pmCap + 4);
-        if (pmcsr & 0x3) {
-            LOG("device was in D%u, moving it to D0", pmcsr & 0x3);
-            _pci->extendedConfigWrite16(pmCap + 4, pmcsr & ~0x3);
-            IOSleep(20);
-        }
-    }
-
-    _pci->setMemoryEnable(true);
-    _pci->setBusMasterEnable(true);
+    ensurePciReady();
 
     /* rtw89 keeps its registers in BAR 2. */
     _mmio = _pci->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress2);
@@ -858,11 +947,13 @@ IOReturn RTLAirLink::setProperties(OSObject *properties)
 #endif
     } else if (command->isEqualTo("up")) {
         LOG("radio up");
+        _wokeRadioOff = false;
         ret = radioUp();
     } else if (command->isEqualTo("down")) {
         LOG("radio down");
         rtw89_glue_down();
     } else if (command->isEqualTo("scan")) {
+        _wokeRadioOff = false;
         ret = radioUp();
         if (!ret)
             ret = rtw89_glue_scan();
@@ -930,7 +1021,8 @@ IOReturn RTLAirLink::powerEvent(void *target, void *refCon, UInt32 messageType,
         me->sleepRadio();
         return kIOReturnSuccess;
     }
-    if (messageType == kIOMessageSystemHasPoweredOn) {
+    if (messageType == kIOMessageSystemHasPoweredOn ||
+        messageType == kIOMessageSystemWillNotSleep) {
         me->wakeRadio();
         return kIOReturnSuccess;
     }
@@ -946,36 +1038,68 @@ IOReturn RTLAirLink::powerEvent(void *target, void *refCon, UInt32 messageType,
     return kIOReturnSuccess;
 }
 
+void RTLAirLink::ensurePciReady()
+{
+    if (!_pci)
+        return;
+    IOByteCount pmCap = 0;
+    if (_pci->extendedFindPCICapability(kIOPCIPowerManagementCapability, &pmCap) && pmCap) {
+        UInt16 pmcsr = _pci->extendedConfigRead16(pmCap + 4);
+        if (pmcsr & 0x3) {
+            LOG("device was in D%u, moving it to D0", pmcsr & 0x3);
+            _pci->extendedConfigWrite16(pmCap + 4, pmcsr & ~0x3);
+            IOSleep(20);
+        }
+    }
+    _pci->setMemoryEnable(true);
+    _pci->setBusMasterEnable(true);
+}
+
 void RTLAirLink::sleepRadio()
 {
+    bool wasUp = false;
+
     IOLockLock(_commandLock);
+    if (_asleep) {
+        IOLockUnlock(_commandLock);
+        return;
+    }
     /* from here on a request from macOS cannot bring the radio up */
     _asleep = true;
     _upBeforeSleep = _probed && rtw89_glue_is_up();
-    if (_upBeforeSleep)
+    wasUp = _upBeforeSleep;
+    if (wasUp)
         rtw89_glue_down();
+    drainDmaCache();
     IOLockUnlock(_commandLock);
-    if (_upBeforeSleep)
+    if (wasUp)
         publishLink();
-    LOG("going to sleep: radio %s", _upBeforeSleep ? "off" : "was already off");
+    LOG("going to sleep: radio %s", wasUp ? "off" : "was already off");
 }
 
 void RTLAirLink::wakeRadio()
 {
     uint64_t start, end;
     int ret = 0;
+    bool bringUp = false;
 
-    if (!_asleep)
-        return;
     clock_get_uptime(&start);
     IOLockLock(_commandLock);
+    if (!_asleep) {
+        IOLockUnlock(_commandLock);
+        return;
+    }
     _asleep = false;
-    if (_upBeforeSleep)
+    bringUp = _upBeforeSleep;
+    _wokeRadioOff = !bringUp;
+    if (bringUp) {
+        ensurePciReady();
         ret = radioUp();
+    }
     IOLockUnlock(_commandLock);
     clock_get_uptime(&end);
     absolutetime_to_nanoseconds(end - start, &end);
-    if (!_upBeforeSleep) {
+    if (!bringUp) {
         LOG("awake: radio stays off");
         return;
     }
@@ -1009,6 +1133,7 @@ void RTLAirLink::teardown()
          * unloaded. */
         IOSleep(200);
     }
+    drainDmaCache();
 
     if (_interrupt)
         _interrupt->disable();
@@ -1062,13 +1187,17 @@ void RTLAirLink::free()
     rtw89_logring_free();
 #if defined(OWLY_ABI6_FRONT_BRIDGE) && OWLY_ABI6_FRONT_BRIDGE
     if (_owlyRxGateLock) {
-        IOLockFree(_owlyRxGateLock);
+        IOSimpleLockFree(_owlyRxGateLock);
         _owlyRxGateLock = nullptr;
     }
 #endif
     if (_commandLock) {
         IOLockFree(_commandLock);
         _commandLock = nullptr;
+    }
+    if (_dmaCacheLock) {
+        IOSimpleLockFree(_dmaCacheLock);
+        _dmaCacheLock = nullptr;
     }
     if (_mediumDict) {
         _mediumDict->release();

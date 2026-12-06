@@ -30,8 +30,14 @@
 #define MLME_AUTH_TIMEOUT   (HZ / 2)
 #define MLME_ASSOC_TIMEOUT  (HZ / 2)
 #define MLME_MAX_TRIES      3
-#define MLME_KEY_TIMEOUT    (10 * HZ)   /* for the whole key handshake */
-#define MLME_MAX_IES        1024
+#define MLME_KEY_TIMEOUT             (10 * HZ) /* for the whole key handshake */
+#define MLME_HE_KEY_FALLBACK_WAIT    (3 * HZ)  /* before falling back from 802.11ax with 0 EAPOL */
+#define MLME_HE_FALLBACK_KEY_TIMEOUT (5 * HZ)  /* fit retry inside macOS's 10.35 s assoc timeout */
+#define MLME_SAE_NULL_WAIT           (1 * HZ)  /* wake probe on quiet Apple Personal Hotspot */
+#define MLME_SAE_KEY_FALLBACK_WAIT   (2 * HZ)  /* additional wait before WPA2-PSK fallback (3 s total) */
+#define MLME_NO_HE_CACHE_SIZE        4
+#define MLME_NO_HE_TTL               (600 * HZ)
+#define MLME_MAX_IES                 1024
 #define MLME_PROBE_WAIT     (HZ / 2)    /* for a probing frame's fate (probe_wait_ms) */
 #define MLME_PROBE_TRIES    2           /* max_nullfunc_tries */
 #define MLME_SAE_TIMEOUT    HZ          /* for each SAE message: the AP computes too */
@@ -82,6 +88,13 @@ static struct {
     bool vht;                   /* ... and 802.11ac */
     bool he;                    /* ... and 802.11ax */
     bool eht;                   /* ... and 802.11be (Wi-Fi 7, one link) */
+    bool he_fallback_used;      /* already retried this join without 802.11ax */
+    bool he_key_probe;          /* short first timer waiting for first HE EAPOL */
+    bool is_apple_hotspot;      /* iOS/iPadOS Personal Hotspot detected for this join */
+    bool sae_key_probe;         /* staged Null-wake + WPA2-PSK fallback on 0-EAPOL Hotspot */
+    bool sae_null_sent;         /* benign Null Data wake already sent in this SAE join */
+    bool force_psk_used;        /* already retried this join with WPA2-PSK */
+    bool suppress_notify;       /* hide transient IDLE during internal fallback */
     unsigned int bw_limit;      /* MHz: the widest channel we may claim to the AP */
     struct cfg80211_chan_def chandef;   /* the channel and width we operate on */
     bool wmm;
@@ -183,7 +196,9 @@ static struct {
     u32 beacon_hash;
     bool beacon_hash_valid;
     struct cfg80211_chan_def beacon_def;    /* the channel by the first beacon */
+    struct cfg80211_chan_def beacon_def_cand;
     bool beacon_def_valid;
+    u8 beacon_def_mismatch;                 /* consecutive mismatched beacons */
     int wmm_param_set, mu_edca_param_set;   /* parameter set counts in use, -1: none */
     bool csa_pending;                       /* the AP announced a channel switch */
     struct wiphy_delayed_work csa_work;
@@ -271,7 +286,7 @@ void rtw89_mlme_set_offchan_hook(void (*end)(void))
 static void mlme_set_state(enum rtw89_mlme_state state)
 {
     mlme.state = state;
-    if (mlme.notify)
+    if (mlme.notify && !mlme.suppress_notify)
         mlme.notify();
 }
 
@@ -295,6 +310,340 @@ static void mlme_bcn_mon_start(void);
 
 /* Not in mlme: it holds across stopping and starting the radio. */
 static bool mlme_he_off;
+static volatile u32 mlme_no_he_gen;
+
+/* Short-lived memory of 2.4/5 GHz APs that hit 0 EAPOL in 802.11ax, so
+ * macOS's automatic retry (and rotated locally-administered SoftAP BSSIDs
+ * sharing the same SSID) associates directly in 802.11ac/n without first
+ * re-poisoning the AP's authenticator state. Touched only under wiphy mutex. */
+static struct {
+    u8 bssid[ETH_ALEN];
+    u8 ssid[IEEE80211_MAX_SSID_LEN];
+    u8 ssid_len;
+    bool local_mac;
+    unsigned long expires;
+    bool valid;
+} mlme_no_he_cache[MLME_NO_HE_CACHE_SIZE];
+static u32 mlme_no_he_seen_gen;
+static unsigned int mlme_no_he_next;
+
+static void mlme_no_he_sync(void)
+{
+    u32 gen = __atomic_load_n(&mlme_no_he_gen, __ATOMIC_ACQUIRE);
+
+    if (gen != mlme_no_he_seen_gen) {
+        memset(mlme_no_he_cache, 0, sizeof(mlme_no_he_cache));
+        mlme_no_he_seen_gen = gen;
+    }
+}
+
+static bool mlme_no_he_same_local_ssid(unsigned int i, bool local_mac,
+                                       const u8 *ssid, u8 ssid_len)
+{
+    return local_mac && mlme_no_he_cache[i].local_mac &&
+           ssid && ssid_len && ssid_len <= IEEE80211_MAX_SSID_LEN &&
+           mlme_no_he_cache[i].ssid_len == ssid_len &&
+           !memcmp(mlme_no_he_cache[i].ssid, ssid, ssid_len);
+}
+
+static bool mlme_no_he_match(const u8 bssid[ETH_ALEN], const u8 *ssid, u8 ssid_len)
+{
+    const bool local_mac = (bssid[0] & 0x02) != 0;
+    unsigned int i;
+
+    mlme_no_he_sync();
+    for (i = 0; i < MLME_NO_HE_CACHE_SIZE; i++) {
+        if (!mlme_no_he_cache[i].valid)
+            continue;
+        if (time_after(jiffies, mlme_no_he_cache[i].expires)) {
+            mlme_no_he_cache[i].valid = false;
+            continue;
+        }
+        if (ether_addr_equal(mlme_no_he_cache[i].bssid, bssid) ||
+            mlme_no_he_same_local_ssid(i, local_mac, ssid, ssid_len))
+            return true;
+    }
+    return false;
+}
+
+static void mlme_no_he_add(const u8 bssid[ETH_ALEN], const u8 *ssid, u8 ssid_len)
+{
+    const bool local_mac = (bssid[0] & 0x02) != 0;
+    const u8 clen = (ssid && ssid_len <= IEEE80211_MAX_SSID_LEN) ? ssid_len : 0;
+    unsigned int i, slot;
+
+    mlme_no_he_sync();
+    for (i = 0; i < MLME_NO_HE_CACHE_SIZE; i++) {
+        if (mlme_no_he_cache[i].valid &&
+            (ether_addr_equal(mlme_no_he_cache[i].bssid, bssid) ||
+             mlme_no_he_same_local_ssid(i, local_mac, ssid, clen))) {
+            memcpy(mlme_no_he_cache[i].bssid, bssid, ETH_ALEN);
+            mlme_no_he_cache[i].local_mac = local_mac;
+            mlme_no_he_cache[i].ssid_len = clen;
+            if (clen)
+                memcpy(mlme_no_he_cache[i].ssid, ssid, clen);
+            mlme_no_he_cache[i].expires = jiffies + MLME_NO_HE_TTL;
+            return;
+        }
+    }
+    slot = mlme_no_he_next++ % MLME_NO_HE_CACHE_SIZE;
+    memcpy(mlme_no_he_cache[slot].bssid, bssid, ETH_ALEN);
+    mlme_no_he_cache[slot].local_mac = local_mac;
+    mlme_no_he_cache[slot].ssid_len = clen;
+    if (clen)
+        memcpy(mlme_no_he_cache[slot].ssid, ssid, clen);
+    mlme_no_he_cache[slot].expires = jiffies + MLME_NO_HE_TTL;
+    mlme_no_he_cache[slot].valid = true;
+}
+
+static bool mlme_he_color_zero(const struct ieee80211_he_operation *he_oper)
+{
+    u32 params;
+
+    if (!he_oper)
+        return false;
+    params = le32_to_cpu(he_oper->he_oper_params);
+    if (params & IEEE80211_HE_OPERATION_BSS_COLOR_DISABLED)
+        return true;
+    return FIELD_GET(IEEE80211_HE_OPERATION_BSS_COLOR_MASK, params) == 0;
+}
+
+/* Apple iOS/iPadOS Personal Hotspot detection:
+ *  - vendor IE 00:17:f2 type 06 (CoreWiFi ph=yes / Personal Hotspot), or
+ *  - any 00:17:f2 IE with extended AWDL-coexistence beacon interval (>= 200 TU), or
+ *  - any 00:17:f2 IE on a locally-administered SoftAP BSSID (bssid[0] & 0x02), or
+ *  - extended beacon interval (>= 200 TU) + local BSSID + HE BSS color 0/disabled
+ *    (in case an iOS Probe Response omits 00:17:f2).
+ * On RTL8852BE, offering 802.11ax first to iOS Personal Hotspot during AWDL
+ * coexistence stalls EAPOL M1 (0/20) and leaves iOS's SoftAP authenticator
+ * wedged against immediate fallback, whereas joining directly in 802.11ac
+ * completes WPA3-SAE in ~15 ms (5 GHz 80 MHz 2SS = 866 Mbps; AWDL HE-SU kept). */
+static bool mlme_is_apple_hotspot(const u8 *ies, size_t ies_len, u16 beacon_int,
+                                  const u8 bssid[ETH_ALEN],
+                                  const struct ieee80211_he_operation *he_oper,
+                                  u8 *seen_type)
+{
+    const struct element *elem;
+    const bool local_mac = bssid && (bssid[0] & 0x02);
+    bool hit = false;
+
+    if (seen_type)
+        *seen_type = 0xff;
+    for_each_element_id(elem, WLAN_EID_VENDOR_SPECIFIC, ies, ies_len) {
+        if (elem->datalen >= 4 &&
+            elem->data[0] == 0x00 && elem->data[1] == 0x17 && elem->data[2] == 0xf2) {
+            if (seen_type && *seen_type == 0xff)
+                *seen_type = elem->data[3];
+            if (elem->data[3] == 0x06 || beacon_int >= 200 || local_mac)
+                hit = true;
+        }
+    }
+    if (!hit && beacon_int >= 200 && local_mac && mlme_he_color_zero(he_oper))
+        hit = true;
+    return hit;
+}
+
+static void mlme_format_vendor_ies(const u8 *ies, size_t ies_len, char *buf, size_t buf_len)
+{
+    const struct element *elem;
+    size_t pos = 0;
+    unsigned int n = 0;
+
+    if (!buf_len)
+        return;
+    buf[0] = '\0';
+    for_each_element_id(elem, WLAN_EID_VENDOR_SPECIFIC, ies, ies_len) {
+        int w;
+
+        if (elem->datalen < 4 || n >= 4)
+            continue;
+        w = snprintf(buf + pos, buf_len - pos, "%s%02x%02x%02x:%02x",
+                     n ? "," : "",
+                     elem->data[0], elem->data[1], elem->data[2], elem->data[3]);
+        if (w <= 0 || (size_t)w >= buf_len - pos)
+            break;
+        pos += (size_t)w;
+        n++;
+    }
+    if (!n)
+        snprintf(buf, buf_len, "none");
+}
+
+/*
+ * Lockless per-BSSID RX trace active only during RTW89_MLME_ASSOCIATED (while
+ * waiting for the 4-way handshake). A single relaxed/acquire boolean guards
+ * glue_rx() so the normal connected data path pays zero locking overhead.
+ */
+static struct {
+    volatile bool active;
+    u8 bssid[ETH_ALEN];
+    u8 self_addr[ETH_ALEN];
+    u32 bcn;
+    u32 mgmt;
+    u32 last_mgmt_fc;
+    u32 last_mgmt_reason;
+    u32 data;
+    u32 null_rx;
+    u32 eapol_raw;
+    u32 prot;
+    u32 amsdu;
+    u32 bad_da;
+    u32 bad_ds;
+    u32 bad_bssid;
+    u32 bad_all;
+    u32 first_data_fc;
+    u32 first_data_len;
+    u32 first_data_flags;
+    u32 first_data_etype;
+    u32 last_rx_freq;
+    int null_ack;
+    struct rtw89_data_stats base_dstats;
+} mlme_rx_trace;
+
+static void mlme_rx_trace_stop(void)
+{
+    __atomic_store_n(&mlme_rx_trace.active, false, __ATOMIC_RELEASE);
+}
+
+static void mlme_rx_trace_start(const u8 bssid[ETH_ALEN], const u8 self_addr[ETH_ALEN])
+{
+    __atomic_store_n(&mlme_rx_trace.active, false, __ATOMIC_RELEASE);
+    memset(&mlme_rx_trace, 0, sizeof(mlme_rx_trace));
+    memcpy(mlme_rx_trace.bssid, bssid, ETH_ALEN);
+    memcpy(mlme_rx_trace.self_addr, self_addr, ETH_ALEN);
+    rtw89_data_get_stats(&mlme_rx_trace.base_dstats);
+    __atomic_store_n(&mlme_rx_trace.active, true, __ATOMIC_RELEASE);
+}
+
+static void mlme_rx_trace_log(const char *why)
+{
+    struct rtw89_data_stats dstats;
+
+    mlme_rx_trace_stop();
+    rtw89_data_get_stats(&dstats);
+    mlme_info("rx_trace (%s): bcn=%u mgmt=%u last_mgmt=0x%04x/%u data=%u null_rx=%u "
+              "eapol_raw=%u prot=%u amsdu=%u bad_da=%u bad_ds=%u bad=%u/%u "
+              "fd=0x%04x/%u/0x%x/0x%04x freq=%u null_ack=%d "
+              "ddrop=%u unprot=%u undec=%u dup=%u",
+              why,
+              __atomic_load_n(&mlme_rx_trace.bcn, __ATOMIC_RELAXED),
+              __atomic_load_n(&mlme_rx_trace.mgmt, __ATOMIC_RELAXED),
+              __atomic_load_n(&mlme_rx_trace.last_mgmt_fc, __ATOMIC_RELAXED),
+              __atomic_load_n(&mlme_rx_trace.last_mgmt_reason, __ATOMIC_RELAXED),
+              __atomic_load_n(&mlme_rx_trace.data, __ATOMIC_RELAXED),
+              __atomic_load_n(&mlme_rx_trace.null_rx, __ATOMIC_RELAXED),
+              __atomic_load_n(&mlme_rx_trace.eapol_raw, __ATOMIC_RELAXED),
+              __atomic_load_n(&mlme_rx_trace.prot, __ATOMIC_RELAXED),
+              __atomic_load_n(&mlme_rx_trace.amsdu, __ATOMIC_RELAXED),
+              __atomic_load_n(&mlme_rx_trace.bad_da, __ATOMIC_RELAXED),
+              __atomic_load_n(&mlme_rx_trace.bad_ds, __ATOMIC_RELAXED),
+              __atomic_load_n(&mlme_rx_trace.bad_bssid, __ATOMIC_RELAXED),
+              __atomic_load_n(&mlme_rx_trace.bad_all, __ATOMIC_RELAXED),
+              __atomic_load_n(&mlme_rx_trace.first_data_fc, __ATOMIC_RELAXED),
+              __atomic_load_n(&mlme_rx_trace.first_data_len, __ATOMIC_RELAXED),
+              __atomic_load_n(&mlme_rx_trace.first_data_flags, __ATOMIC_RELAXED),
+              __atomic_load_n(&mlme_rx_trace.first_data_etype, __ATOMIC_RELAXED),
+              __atomic_load_n(&mlme_rx_trace.last_rx_freq, __ATOMIC_RELAXED),
+              __atomic_load_n(&mlme_rx_trace.null_ack, __ATOMIC_ACQUIRE),
+              dstats.rx_dropped - mlme_rx_trace.base_dstats.rx_dropped,
+              dstats.rx_unprotected - mlme_rx_trace.base_dstats.rx_unprotected,
+              dstats.rx_undecrypted - mlme_rx_trace.base_dstats.rx_undecrypted,
+              dstats.rx_dup - mlme_rx_trace.base_dstats.rx_dup);
+}
+
+/* Called at the top of glue_rx() in any context before any drop or demux. */
+void rtw89_mlme_note_rx_frame(const u8 *frame, size_t len, u32 rx_flags, u16 freq)
+{
+    static const u8 rfc1042[6] = { 0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00 };
+    const struct ieee80211_hdr *hdr;
+    __le16 fc;
+    size_t flen;
+
+    if (!__atomic_load_n(&mlme_rx_trace.active, __ATOMIC_ACQUIRE))
+        return;
+
+    if ((rx_flags & (RX_FLAG_FAILED_FCS_CRC | RX_FLAG_NO_PSDU)) || len < 2 + FCS_LEN) {
+        __atomic_fetch_add(&mlme_rx_trace.bad_all, 1u, __ATOMIC_RELAXED);
+        if (len >= sizeof(struct ieee80211_hdr_3addr) + FCS_LEN) {
+            hdr = (const void *)frame;
+            if (ether_addr_equal(hdr->addr2, mlme_rx_trace.bssid) ||
+                ether_addr_equal(hdr->addr3, mlme_rx_trace.bssid))
+                __atomic_fetch_add(&mlme_rx_trace.bad_bssid, 1u, __ATOMIC_RELAXED);
+        }
+        return;
+    }
+
+    flen = len - FCS_LEN;
+    if (flen < sizeof(struct ieee80211_hdr_3addr))
+        return;
+
+    hdr = (const void *)frame;
+    if (!ether_addr_equal(hdr->addr2, mlme_rx_trace.bssid) &&
+        !(ether_addr_equal(hdr->addr3, mlme_rx_trace.bssid) &&
+          !ether_addr_equal(hdr->addr2, mlme_rx_trace.self_addr)))
+        return;
+
+    fc = hdr->frame_control;
+    __atomic_store_n(&mlme_rx_trace.last_rx_freq, (u32)freq, __ATOMIC_RELAXED);
+
+    if (ieee80211_is_beacon(fc)) {
+        __atomic_fetch_add(&mlme_rx_trace.bcn, 1u, __ATOMIC_RELAXED);
+        return;
+    }
+
+    if (ieee80211_is_mgmt(fc)) {
+        __atomic_fetch_add(&mlme_rx_trace.mgmt, 1u, __ATOMIC_RELAXED);
+        if (!ieee80211_is_probe_resp(fc)) {
+            __atomic_store_n(&mlme_rx_trace.last_mgmt_fc, (u32)le16_to_cpu(fc), __ATOMIC_RELAXED);
+            if ((ieee80211_is_deauth(fc) || ieee80211_is_disassoc(fc)) &&
+                flen >= sizeof(struct ieee80211_hdr_3addr) + 2)
+                __atomic_store_n(&mlme_rx_trace.last_mgmt_reason,
+                                 (u32)get_unaligned_le16(frame + sizeof(struct ieee80211_hdr_3addr)),
+                                 __ATOMIC_RELAXED);
+        }
+        return;
+    }
+
+    if (ieee80211_is_data(fc)) {
+        unsigned int hdrlen = ieee80211_hdrlen(fc);
+        bool prot, amsdu = false;
+        size_t poff;
+        u16 etype = 0;
+
+        if (!ieee80211_is_data_present(fc)) {
+            __atomic_fetch_add(&mlme_rx_trace.null_rx, 1u, __ATOMIC_RELAXED);
+            return;
+        }
+        __atomic_fetch_add(&mlme_rx_trace.data, 1u, __ATOMIC_RELAXED);
+        if (!ieee80211_has_fromds(fc) || ieee80211_has_tods(fc))
+            __atomic_fetch_add(&mlme_rx_trace.bad_ds, 1u, __ATOMIC_RELAXED);
+        if (!is_multicast_ether_addr(hdr->addr1) &&
+            !ether_addr_equal(hdr->addr1, mlme_rx_trace.self_addr))
+            __atomic_fetch_add(&mlme_rx_trace.bad_da, 1u, __ATOMIC_RELAXED);
+        prot = ieee80211_has_protected(fc);
+        if (prot)
+            __atomic_fetch_add(&mlme_rx_trace.prot, 1u, __ATOMIC_RELAXED);
+        if (ieee80211_is_data_qos(fc) && flen >= hdrlen) {
+            const u8 *qc = ieee80211_get_qos_ctl((struct ieee80211_hdr *)hdr);
+
+            amsdu = (qc[0] & IEEE80211_QOS_CTL_A_MSDU_PRESENT) != 0;
+            if (amsdu)
+                __atomic_fetch_add(&mlme_rx_trace.amsdu, 1u, __ATOMIC_RELAXED);
+        }
+        poff = (size_t)hdrlen + (prot ? IEEE80211_CCMP_HDR_LEN : 0);
+        if (!amsdu && flen >= poff + 8 && !memcmp(frame + poff, rfc1042, sizeof(rfc1042))) {
+            etype = get_unaligned_be16(frame + poff + 6);
+            if (etype == ETH_P_PAE)
+                __atomic_fetch_add(&mlme_rx_trace.eapol_raw, 1u, __ATOMIC_RELAXED);
+        }
+        if (!__atomic_load_n(&mlme_rx_trace.first_data_len, __ATOMIC_RELAXED)) {
+            __atomic_store_n(&mlme_rx_trace.first_data_fc, (u32)le16_to_cpu(fc), __ATOMIC_RELAXED);
+            __atomic_store_n(&mlme_rx_trace.first_data_flags, rx_flags, __ATOMIC_RELAXED);
+            __atomic_store_n(&mlme_rx_trace.first_data_etype, (u32)etype, __ATOMIC_RELAXED);
+            __atomic_store_n(&mlme_rx_trace.first_data_len, (u32)flen, __ATOMIC_RELAXED);
+        }
+    }
+}
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                             */
@@ -990,6 +1339,7 @@ static void mlme_teardown(u16 deauth_reason)
     mlme.csa_pending = false;
     mlme.beacon_hash_valid = false;
     mlme.beacon_def_valid = false;
+    mlme.beacon_def_mismatch = 0;
     mlme.rssi_valid = false;
     mlme.rssi_ewma = 0;
 
@@ -1028,6 +1378,13 @@ static void mlme_teardown(u16 deauth_reason)
     mlme.mgmt_rx_pn_valid = false;
     mlme.mfp = false;
     mlme.reassoc = false;
+    mlme.he_key_probe = false;
+    mlme.he_fallback_used = false;
+    mlme.is_apple_hotspot = false;
+    mlme.sae_key_probe = false;
+    mlme.sae_null_sent = false;
+    mlme.force_psk_used = false;
+    mlme_rx_trace_stop();
     mlme.ft_ota = false;
     mlme.ft_fallback = false;
     mlme.ft_ota_fallback = false;
@@ -1078,7 +1435,8 @@ static void mlme_teardown(u16 deauth_reason)
         conf->use_short_preamble = false;
         conf->use_short_slot = false;
         changed |= BSS_CHANGED_QOS | BSS_CHANGED_HT | BSS_CHANGED_ERP_CTS_PROT |
-                   BSS_CHANGED_ERP_PREAMBLE | BSS_CHANGED_ERP_SLOT;
+                   BSS_CHANGED_ERP_PREAMBLE | BSS_CHANGED_ERP_SLOT |
+                   BSS_CHANGED_HE_BSS_COLOR;
         if (ops->vif_cfg_changed)
             ops->vif_cfg_changed(mlme.hw, mlme.vif, BSS_CHANGED_ASSOC);
     }
@@ -1291,6 +1649,162 @@ static bool mlme_ft_fall_back(const char *why)
     mlme.tries = 0;
     mlme_set_state(RTW89_MLME_AUTHENTICATING);
     mlme_send_auth();
+    return true;
+}
+
+static int mlme_connect_ex(const struct rtw89_mlme_bss *bss, const u8 *pmk,
+                           const u8 *password, size_t password_len, bool external,
+                           const u8 *rsn_ie, size_t rsn_len,
+                           bool is_reassoc, const u8 *prev_bssid, bool try_ft_ota,
+                           bool force_no_he, bool force_psk);
+
+/*
+ * Some 2.4/5 GHz 802.11ax APs (e.g. iOS Personal Hotspot during bi=300 AWDL
+ * coexistence) accept HE association cleanly but never deliver EAPOL message 1
+ * while succeeding immediately in 802.11ac/n. Tear down cleanly (so rtw89 gets
+ * a fresh station entry without stale rtwsta->disassoc or HE/BSS-color state)
+ * and retry once without 802.11ax while hiding the transient IDLE notification.
+ */
+static bool mlme_he_fall_back(void)
+{
+    static u8 saved_ies[MLME_MAX_IES]; /* under wiphy mutex */
+    const struct ieee80211_bss_conf *conf;
+    struct rtw89_mlme_bss saved_bss;
+    struct rtw89_data_stats dstats;
+    u8 saved_pmk[32];
+    u8 saved_pass[64];
+    bool want_sae, have_pmk;
+    u8 pass_len;
+    int ret;
+
+    if (!mlme.running || mlme.state != RTW89_MLME_ASSOCIATED || mlme.eapol_rx ||
+        mlme.external || !mlme.rsn || mlme.he_fallback_used ||
+        !mlme.chan || mlme.chan->band == NL80211_BAND_6GHZ ||
+        !mlme.sta || !mlme.sta->deflink.he_cap.has_he ||
+        mlme.bss.ies_len > sizeof(saved_ies))
+        return false;
+
+    want_sae = mlme_akm_is_sae(mlme.akm);
+    have_pmk = mlme.ft_fallback_have_pmk;
+    pass_len = want_sae ? mlme.ft_fallback_pass_len : 0;
+    if ((want_sae && !pass_len) || (!want_sae && !have_pmk))
+        return false;
+
+    conf = &mlme.vif->bss_conf;
+    rtw89_data_get_stats(&dstats);
+    {
+        static char vies[48]; /* under wiphy mutex */
+        u8 apple_type = 0xff;
+
+        (void)mlme_is_apple_hotspot(mlme.bss.ies, mlme.bss.ies_len,
+                                    mlme.bss.beacon_int, mlme.bss.bssid,
+                                    NULL, &apple_type);
+        mlme_format_vendor_ies(mlme.bss.ies, mlme.bss.ies_len, vies, sizeof(vies));
+        mlme_no_he_add(mlme.bss.bssid, mlme.bss.ssid, mlme.bss.ssid_len);
+        mlme_info("no EAPOL after %u ms in 802.11ax "
+                  "(color=%u en=%u partial=%u bi=%u bcn=%u local=%u apple=0x%02x "
+                  "vies=%s rx_drop=%u unprot=%u undec=%u): retrying with %s",
+                  jiffies_to_msecs(MLME_HE_KEY_FALLBACK_WAIT),
+                  conf->he_bss_color.color, (unsigned)conf->he_bss_color.enabled,
+                  (unsigned)conf->he_bss_color.partial, mlme.bss.beacon_int, mlme.beacons,
+                  (unsigned)((mlme.bss.bssid[0] & 0x02) != 0), apple_type, vies,
+                  dstats.rx_dropped, dstats.rx_unprotected, dstats.rx_undecrypted,
+                  mlme.vht ? "802.11ac" : mlme.ht ? "802.11n" : "802.11a/b/g");
+    }
+
+    mlme_rx_trace_log("802.11ax 0-EAPOL");
+    saved_bss = mlme.bss;
+    memcpy(saved_ies, mlme.bss.ies, mlme.bss.ies_len);
+    saved_bss.ies = saved_ies;
+    memset(saved_pmk, 0, sizeof(saved_pmk));
+    memset(saved_pass, 0, sizeof(saved_pass));
+    if (have_pmk)
+        memcpy(saved_pmk, mlme.ft_fallback_pmk, sizeof(saved_pmk));
+    if (pass_len)
+        memcpy(saved_pass, mlme.ft_fallback_pass, pass_len);
+
+    mlme.suppress_notify = true;
+    mlme_teardown(WLAN_REASON_DEAUTH_LEAVING);
+    skb_queue_purge(&mlme.rxq);
+    mlme.suppress_notify = false;
+
+    ret = mlme_connect_ex(&saved_bss,
+                          have_pmk ? saved_pmk : NULL,
+                          pass_len ? saved_pass : NULL, pass_len,
+                          false, NULL, 0, false, NULL, false, true, false);
+    memset(saved_pmk, 0, sizeof(saved_pmk));
+    memset(saved_pass, 0, sizeof(saved_pass));
+    if (ret) {
+        mlme_info("802.11ax fallback join failed (%d)", ret);
+        if (!mlme.last_error) {
+            mlme.last_error = ret;
+            if (mlme.notify)
+                mlme.notify();
+        }
+    }
+    return true;
+}
+
+/*
+ * Send one benign Null Data (PM=0) frame to wake a time-sliced SoftAP without
+ * arming beacon-loss disconnection (mlme.poll stays false); TX ACK status is
+ * recorded into mlme_rx_trace.null_ack.
+ */
+static void mlme_send_null_wake(void)
+{
+    struct sk_buff *skb;
+
+    skb = ieee80211_nullfunc_get(mlme.hw, mlme.vif, -1,
+                                 !ieee80211_hw_check(mlme.hw, DOESNT_SUPPORT_QOS_NDP));
+    if (skb)
+        mlme_tx_frame(skb, IEEE80211_TX_INTFL_DONT_ENCRYPT | IEEE80211_TX_CTL_REQ_TX_STATUS |
+                           IEEE80211_TX_CTL_USE_MINRATE);
+}
+
+/*
+ * Apple Personal Hotspot (wpa3-transition) sometimes finishes SAE + 802.11ac
+ * association cleanly yet never transmits EAPOL M1. Tear down cleanly without
+ * notifying macOS and retry once with WPA2-PSK inside macOS's 10 s timeout.
+ */
+static bool mlme_sae_key_fall_back(void)
+{
+    static u8 saved_ies[MLME_MAX_IES]; /* under wiphy mutex */
+    struct rtw89_mlme_bss saved_bss;
+    u8 saved_pmk[32];
+    int ret;
+
+    if (!mlme.running || mlme.state != RTW89_MLME_ASSOCIATED || mlme.eapol_rx ||
+        mlme.external || !mlme.rsn || !mlme.is_apple_hotspot ||
+        mlme.akm != AKM_SAE || !mlme.sae_fallback ||
+        !mlme.ft_fallback_have_pmk || mlme.force_psk_used ||
+        mlme.bss.ies_len > sizeof(saved_ies))
+        return false;
+
+    mlme_rx_trace_log("Hotspot WPA3-SAE 0-EAPOL");
+    mlme_info("no EAPOL after %u ms on Apple Personal Hotspot in WPA3-SAE: retrying with WPA2-PSK",
+              jiffies_to_msecs(MLME_SAE_NULL_WAIT + MLME_SAE_KEY_FALLBACK_WAIT));
+
+    saved_bss = mlme.bss;
+    memcpy(saved_ies, mlme.bss.ies, mlme.bss.ies_len);
+    saved_bss.ies = saved_ies;
+    memcpy(saved_pmk, mlme.ft_fallback_pmk, sizeof(saved_pmk));
+
+    mlme.suppress_notify = true;
+    mlme_teardown(WLAN_REASON_DEAUTH_LEAVING);
+    skb_queue_purge(&mlme.rxq);
+    mlme.suppress_notify = false;
+
+    ret = mlme_connect_ex(&saved_bss, saved_pmk, NULL, 0,
+                          false, NULL, 0, false, NULL, false, true, true);
+    memset(saved_pmk, 0, sizeof(saved_pmk));
+    if (ret) {
+        mlme_info("WPA2-PSK fallback join failed (%d)", ret);
+        if (!mlme.last_error) {
+            mlme.last_error = ret;
+            if (mlme.notify)
+                mlme.notify();
+        }
+    }
     return true;
 }
 
@@ -1987,6 +2501,10 @@ static void mlme_send_assoc(void)
         memcpy(&ht->mcs, &own.mcs, sizeof(ht->mcs));
     }
 
+    /* 802.11v WNM BSS Transition Management capability (IEEE 802.11-2020
+     * Table 9-34 places Extended Capabilities before VHT and HE). */
+    skb_put_data(skb, ext_capab, sizeof(ext_capab));
+
     if (mlme.vht) {
         /* ieee80211_add_vht_ie(): our capabilities, not better than the AP's */
         const struct element *elem = mlme_find_elem(WLAN_EID_VHT_CAPABILITY, mlme.bss.ies,
@@ -2038,11 +2556,24 @@ static void mlme_send_assoc(void)
     if (mlme.eht)
         mlme_put_eht_cap(skb, &he_sent);
 
-    /* 802.11v WNM BSS Transition Management capability */
-    skb_put_data(skb, ext_capab, sizeof(ext_capab));
-
     if (mlme.wmm)
         skb_put_data(skb, wmm_info, sizeof(wmm_info));
+
+    if (mlme.is_apple_hotspot) {
+        /* Apple Instant Hotspot Vendor IE (OUI 00:17:f2, type 0x0b, subtype 1,
+         * len 4, flags 0x01 = Instant Hotspot STA, LPHS=0), matching macOS's
+         * IO80211_GetInstantHotSpotIE(). iOS AppleBCMWLAN SoftAP in hidden mode
+         * (outside Settings -> Personal Hotspot) drops WLC_E_ASSOC_IND when
+         * AssocReq lacks an Apple Vendor IE, so hostapd never sends EAPOL M1. */
+        static const u8 apple_instant_hs_ie[] = {
+            WLAN_EID_VENDOR_SPECIFIC, 11,
+            0x00, 0x17, 0xf2,
+            0x0b, 0x00, 0x01, 0x04,
+            0x01, 0x00, 0x00, 0x00,
+        };
+
+        skb_put_data(skb, apple_instant_hs_ie, sizeof(apple_instant_hs_ie));
+    }
 
     mlme_tx_mgmt(skb);
 
@@ -2396,9 +2927,16 @@ static u64 mlme_set_bss_he(const struct ieee80211_he_operation *oper, const u8 *
         return 0;
 
     params = le32_to_cpu(oper->he_oper_params);
-    conf->he_bss_color.color = (u8)FIELD_GET(IEEE80211_HE_OPERATION_BSS_COLOR_MASK, params);
-    conf->he_bss_color.partial = !!(params & IEEE80211_HE_OPERATION_PARTIAL_BSS_COLOR);
-    conf->he_bss_color.enabled = !(params & IEEE80211_HE_OPERATION_BSS_COLOR_DISABLED);
+    {
+        u8 raw_color = (u8)FIELD_GET(IEEE80211_HE_OPERATION_BSS_COLOR_MASK, params);
+
+        conf->he_bss_color.partial = !!(params & IEEE80211_HE_OPERATION_PARTIAL_BSS_COLOR);
+        conf->he_bss_color.enabled = !(params & IEEE80211_HE_OPERATION_BSS_COLOR_DISABLED);
+        /* IEEE 802.11ax 9.4.2.249: disabled BSS color means HE PPDUs carry color 0. */
+        conf->he_bss_color.color = conf->he_bss_color.enabled ? raw_color : 0;
+        if (!conf->he_bss_color.enabled && raw_color)
+            mlme_info("HE BSS color disabled by AP (ignoring raw color %u)", raw_color);
+    }
     if (conf->he_bss_color.enabled)
         changed |= BSS_CHANGED_HE_BSS_COLOR;
 
@@ -2700,6 +3238,8 @@ static void mlme_rx_assoc_resp(const struct ieee80211_mgmt *mgmt, size_t len)
 
     /* ieee80211_assoc_success(): the station is associated; without RSN (or
      * after an 802.11r Over-the-Air FT ReassocResp) it may pass data straight away */
+    if (mlme.rsn && !mlme.external && !ft_ota_keys)
+        mlme_rx_trace_start(mlme.bss.bssid, mlme.vif->addr);
     if (mlme_sta_move(IEEE80211_STA_ASSOC)) {
         memset(ft_gtk, 0, sizeof(ft_gtk));
         mlme_fail(-EIO, "association failed in the driver");
@@ -2765,8 +3305,26 @@ static void mlme_rx_assoc_resp(const struct ieee80211_mgmt *mgmt, size_t len)
     mlme_bcn_mon_start();
     /* an AP that never starts or finishes the handshake must not leave us
      * associated without keys for ever */
-    if (mlme.rsn && !mlme.external)
-        wiphy_delayed_work_queue(mlme.hw->wiphy, &mlme.timeout_work, MLME_KEY_TIMEOUT);
+    if (mlme.rsn && !mlme.external) {
+        unsigned long wait;
+
+        mlme.he_key_probe = mlme.chan->band != NL80211_BAND_6GHZ &&
+                            mlme.sta->deflink.he_cap.has_he &&
+                            !mlme.he_fallback_used &&
+                            !mlme_akm_is_ft(mlme.akm);
+        mlme.sae_key_probe = !mlme.he_key_probe &&
+                             mlme.is_apple_hotspot &&
+                             mlme.akm == AKM_SAE &&
+                             mlme.sae_fallback &&
+                             mlme.ft_fallback_have_pmk &&
+                             !mlme.force_psk_used;
+        mlme.sae_null_sent = false;
+        wait = mlme.he_key_probe ? MLME_HE_KEY_FALLBACK_WAIT :
+               mlme.sae_key_probe ? MLME_SAE_NULL_WAIT :
+               (mlme.he_fallback_used || mlme.force_psk_used) ? MLME_HE_FALLBACK_KEY_TIMEOUT :
+               MLME_KEY_TIMEOUT;
+        wiphy_delayed_work_queue(mlme.hw->wiphy, &mlme.timeout_work, wait);
+    }
     mlme_info("associated with %02x:%02x:%02x:%02x:%02x:%02x on %u MHz, AID %u, %s%s%s",
               mlme.bss.bssid[0], mlme.bss.bssid[1], mlme.bss.bssid[2],
               mlme.bss.bssid[3], mlme.bss.bssid[4], mlme.bss.bssid[5],
@@ -3315,6 +3873,10 @@ static void mlme_rx_eapol(const u8 *e, size_t len)
                 goto out;
             }
             wiphy_delayed_work_cancel(mlme.hw->wiphy, &mlme.timeout_work);
+            mlme.he_key_probe = false;
+            mlme.sae_key_probe = false;
+            mlme.sae_null_sent = false;
+            mlme_rx_trace_stop();
             if (mlme_akm_is_ft(mlme.akm) && mlme.ft.initial_ftie) {
                 mlme.ft.akm = mlme.akm;
                 memcpy(mlme.ft.ssid, mlme.bss.ssid, mlme.bss.ssid_len);
@@ -4125,6 +4687,16 @@ void rtw89_mlme_tx_status(const struct sk_buff *skb)
             return;
         }
     }
+    if (mlme.running && !mlme.poll && mlme.state == RTW89_MLME_ASSOCIATED &&
+        mlme.sae_key_probe && mlme.sae_null_sent &&
+        skb->len >= sizeof(struct ieee80211_hdr_3addr) &&
+        ieee80211_is_any_nullfunc(hdr->frame_control) &&
+        (info->flags & IEEE80211_TX_CTL_REQ_TX_STATUS)) {
+        __atomic_store_n(&mlme_rx_trace.null_ack,
+                         (info->flags & IEEE80211_TX_STAT_ACK) ? 1 : -1,
+                         __ATOMIC_RELEASE);
+        return;
+    }
     if (!mlme.running || !mlme.poll || skb->len < sizeof(struct ieee80211_hdr_3addr) ||
         !ieee80211_is_any_nullfunc(hdr->frame_control) ||
         !(info->flags & IEEE80211_TX_CTL_REQ_TX_STATUS))
@@ -4292,7 +4864,7 @@ static void mlme_rx_beacon(const struct ieee80211_mgmt *mgmt, size_t len, u16 fr
     }
 
     hash = mlme_beacon_hash(mgmt, ies, ies_len);
-    if (mlme.beacon_hash_valid && hash == mlme.beacon_hash)
+    if (mlme.beacon_hash_valid && hash == mlme.beacon_hash && !mlme.beacon_def_mismatch)
         return;
     mlme.beacon_hash = hash;
     mlme.beacon_hash_valid = true;
@@ -4340,17 +4912,30 @@ static void mlme_rx_beacon(const struct ieee80211_mgmt *mgmt, size_t len, u16 fr
     if (!mlme.beacon_def_valid) {
         mlme.beacon_def = def;
         mlme.beacon_def_valid = true;
+        mlme.beacon_def_mismatch = 0;
         if (def.width != mlme.chandef.width || def.center_freq1 != mlme.chandef.center_freq1)
             mlme_info("the beacon describes a %u MHz channel around %u MHz, the scan said %u around %u",
                       mlme_chandef_mhz(&def), def.center_freq1,
                       mlme_chandef_mhz(&mlme.chandef), mlme.chandef.center_freq1);
-    } else if (!mlme.csa_pending && (def.width != mlme.beacon_def.width ||
-                                     def.center_freq1 != mlme.beacon_def.center_freq1)) {
-        mlme_info("the access point changed its channel to %u MHz around %u MHz: leaving to join again",
-                  mlme_chandef_mhz(&def), def.center_freq1);
-        mlme.last_error = -ENETRESET;
-        mlme_teardown(WLAN_REASON_DEAUTH_LEAVING);
-        return;
+    } else if (mlme.csa_pending || (def.width == mlme.beacon_def.width &&
+                                    def.center_freq1 == mlme.beacon_def.center_freq1)) {
+        mlme.beacon_def_mismatch = 0;
+    } else {
+        if (mlme.beacon_def_mismatch &&
+            def.width == mlme.beacon_def_cand.width &&
+            def.center_freq1 == mlme.beacon_def_cand.center_freq1) {
+            mlme.beacon_def_mismatch++;
+        } else {
+            mlme.beacon_def_cand = def;
+            mlme.beacon_def_mismatch = 1;
+        }
+        if (mlme.beacon_def_mismatch >= 3) {
+            mlme_info("the access point changed its channel to %u MHz around %u MHz: leaving to join again",
+                      mlme_chandef_mhz(&def), def.center_freq1);
+            mlme.last_error = -ENETRESET;
+            mlme_teardown(WLAN_REASON_DEAUTH_LEAVING);
+            return;
+        }
     }
 
     if (changed) {
@@ -4517,9 +5102,44 @@ static void mlme_timeout_work(struct wiphy *wiphy, struct wiphy_work *work)
         }
         break;
     case RTW89_MLME_ASSOCIATED:
+        if (mlme.he_key_probe) {
+            mlme.he_key_probe = false;
+            if (!mlme.eapol_rx && mlme_he_fall_back())
+                break;
+            wiphy_delayed_work_queue(mlme.hw->wiphy, &mlme.timeout_work,
+                                     MLME_KEY_TIMEOUT - MLME_HE_KEY_FALLBACK_WAIT);
+            break;
+        }
+        if (mlme.sae_key_probe) {
+            if (mlme.eapol_rx) {
+                unsigned long elapsed = mlme.sae_null_sent ?
+                                        MLME_SAE_NULL_WAIT + MLME_SAE_KEY_FALLBACK_WAIT :
+                                        MLME_SAE_NULL_WAIT;
+
+                mlme.sae_key_probe = false;
+                wiphy_delayed_work_queue(mlme.hw->wiphy, &mlme.timeout_work,
+                                         MLME_KEY_TIMEOUT - elapsed);
+                break;
+            }
+            if (!mlme.sae_null_sent) {
+                mlme.sae_null_sent = true;
+                mlme_send_null_wake();
+                wiphy_delayed_work_queue(mlme.hw->wiphy, &mlme.timeout_work,
+                                         MLME_SAE_KEY_FALLBACK_WAIT);
+                break;
+            }
+            mlme.sae_key_probe = false;
+            if (mlme_sae_key_fall_back())
+                break;
+            wiphy_delayed_work_queue(mlme.hw->wiphy, &mlme.timeout_work,
+                                     MLME_KEY_TIMEOUT - MLME_SAE_NULL_WAIT -
+                                     MLME_SAE_KEY_FALLBACK_WAIT);
+            break;
+        }
         if (mlme_akm_is_ft(mlme.akm) && mlme.ft_fallback &&
             mlme_ft_fall_back("802.11r initial key handshake timed out"))
             break;
+        mlme_rx_trace_log("key handshake timeout");
         mlme_info("the key handshake did not finish (%u EAPOL frame(s) from the AP)",
                   mlme.eapol_rx);
         mlme.last_error = -ETIMEDOUT;
@@ -4537,6 +5157,8 @@ static void mlme_timeout_work(struct wiphy *wiphy, struct wiphy_work *work)
 void rtw89_mlme_set_he(bool on)
 {
     mlme_he_off = !on;
+    if (on)
+        __atomic_add_fetch(&mlme_no_he_gen, 1u, __ATOMIC_RELEASE);
 }
 
 bool rtw89_mlme_get_he(void)
@@ -4706,18 +5328,13 @@ void rtw89_mlme_get_status(struct rtw89_mlme_status *status)
     }
 }
 
-/* ieee80211_mgd_auth() + ieee80211_prep_connection() */
-static int mlme_connect_ex(const struct rtw89_mlme_bss *bss, const u8 *pmk,
-                           const u8 *password, size_t password_len, bool external,
-                           const u8 *rsn_ie, size_t rsn_len,
-                           bool is_reassoc, const u8 *prev_bssid, bool try_ft_ota);
-
 /* Join a network with a shared key: @pmk for WPA2-PSK, @password for SAE
  * (WPA3-Personal). Either may be missing; open networks need neither. */
 int rtw89_mlme_connect(const struct rtw89_mlme_bss *bss, const u8 *pmk,
                        const u8 *password, size_t password_len)
 {
-    return mlme_connect_ex(bss, pmk, password, password_len, false, NULL, 0, false, NULL, false);
+    return mlme_connect_ex(bss, pmk, password, password_len, false, NULL, 0,
+                           false, NULL, false, false, false);
 }
 
 /* Seamless same-ESS roam to @bss. Uses 802.11r Over-the-Air FT (4 frames,
@@ -4758,7 +5375,7 @@ int rtw89_mlme_roam(const struct rtw89_mlme_bss *bss, const u8 *pmk,
     mlme.ft_keep_cache = false;
 
     ret = mlme_connect_ex(bss, pmk, password, password_len, false, NULL, 0,
-                          true, old_bssid, can_ft);
+                          true, old_bssid, can_ft, false, false);
     return ret;
 }
 
@@ -4766,7 +5383,8 @@ int rtw89_mlme_roam(const struct rtw89_mlme_bss *bss, const u8 *pmk,
  * @rsn_ie: the RSN element it wants in the association request, if it has one. */
 int rtw89_mlme_connect_ext(const struct rtw89_mlme_bss *bss, const u8 *rsn_ie, size_t rsn_len)
 {
-    return mlme_connect_ex(bss, NULL, NULL, 0, true, rsn_ie, rsn_len, false, NULL, false);
+    return mlme_connect_ex(bss, NULL, NULL, 0, true, rsn_ie, rsn_len,
+                           false, NULL, false, false, false);
 }
 
 /*
@@ -4857,7 +5475,8 @@ bool rtw89_mlme_authorized(void)
 static int mlme_connect_ex(const struct rtw89_mlme_bss *bss, const u8 *pmk,
                            const u8 *password, size_t password_len, bool external,
                            const u8 *rsn_ie, size_t rsn_len,
-                           bool is_reassoc, const u8 *prev_bssid, bool try_ft_ota)
+                           bool is_reassoc, const u8 *prev_bssid, bool try_ft_ota,
+                           bool force_no_he, bool force_psk)
 {
     const struct ieee80211_ops *ops = mlme.local->ops;
     struct ieee80211_bss_conf *conf = &mlme.vif->bss_conf;
@@ -4893,6 +5512,12 @@ static int mlme_connect_ex(const struct rtw89_mlme_bss *bss, const u8 *pmk,
     mlme.aid = 0;
     mlme.akm = 0;
     mlme.mfp = false;
+    mlme.he_fallback_used = force_no_he;
+    mlme.he_key_probe = false;
+    mlme.is_apple_hotspot = false;
+    mlme.sae_key_probe = false;
+    mlme.sae_null_sent = false;
+    mlme.force_psk_used = force_psk;
     mlme.reassoc = is_reassoc && prev_bssid != NULL;
     if (mlme.reassoc)
         memcpy(mlme.prev_bssid, prev_bssid, ETH_ALEN);
@@ -4931,6 +5556,9 @@ static int mlme_connect_ex(const struct rtw89_mlme_bss *bss, const u8 *pmk,
     /* 802.11ax: on top of those */
     he_cap = mlme_he_cap_ie(mlme.ies, bss->ies_len, &he_cap_len);
     he_oper = mlme_he_oper_ie(mlme.ies, bss->ies_len);
+    mlme.is_apple_hotspot = bss->apple_hotspot ||
+                            mlme_is_apple_hotspot(mlme.ies, bss->ies_len, bss->beacon_int,
+                                                  bss->bssid, he_oper, NULL);
     if (mlme.chan->band == NL80211_BAND_6GHZ) {
         /* 6 GHz is 802.11ax (and newer) only: no 802.11n/ac, QoS required */
         mlme.ht = false;
@@ -4941,7 +5569,17 @@ static int mlme_connect_ex(const struct rtw89_mlme_bss *bss, const u8 *pmk,
             return -EOPNOTSUPP;
         }
     } else {
-        mlme.he = mlme.ht && !mlme_he_off && mlme_own_he_cap() && he_cap && he_oper;
+        mlme.he = mlme.ht && !mlme_he_off && !force_no_he && mlme_own_he_cap() && he_cap && he_oper;
+        if (mlme.he && mlme.is_apple_hotspot) {
+            mlme_info("Apple Personal Hotspot (bi=%u local=%u): using %s for reliable key handshake",
+                      bss->beacon_int, (unsigned)((bss->bssid[0] & 0x02) != 0),
+                      mlme.vht ? "802.11ac" : "802.11n");
+            mlme.he = false;
+        } else if (mlme.he && mlme_no_he_match(bss->bssid, bss->ssid, bss->ssid_len)) {
+            mlme_info("recent 802.11ax handshake stall on this AP: using %s directly",
+                      mlme.vht ? "802.11ac" : "802.11n");
+            mlme.he = false;
+        }
     }
     /* 802.11be: on top of 802.11ax, one link (no multi-link element) */
     mlme.eht = mlme.he && !mlme_he_off && mlme_own_eht_cap() &&
@@ -5018,7 +5656,8 @@ static int mlme_connect_ex(const struct rtw89_mlme_bss *bss, const u8 *pmk,
                 mlme_info("the network needs a password");
                 return -EACCES;
             }
-            ret = mlme_choose_akm(password_len > 0, pmk != NULL, true);
+            ret = mlme_choose_akm(!force_psk && password_len > 0, pmk != NULL,
+                                  !force_no_he && !force_psk);
             if (ret)
                 return ret;
             if (pmk)

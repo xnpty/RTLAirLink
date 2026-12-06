@@ -15,7 +15,9 @@
 #define OWLY_TX_BA_MAX_TRIES 6u
 #define OWLY_HE_PROBE_MIN_FAILS 8u
 #define OWLY_HE_PROBE_SPAN_US 150000ull
-#define OWLY_HE_PROBE_HARD_FAILS 16u
+#define OWLY_HE_PROBE_HARD_FAILS 32u
+#define OWLY_HE_PROBE_HARD_SPAN_US 80000ull
+#define OWLY_HE_VERIFY_TX_ACKS 32u
 #define OWLY_HE_FALLBACK_MIN_RSSI_RAW 64u   /* -78 dBm: (110 - 78) << 1 */
 #define OWLY_HE_LOW_MCS_MIN_RSSI_RAW 80u    /* -70 dBm: (110 - 70) << 1 */
 struct owly_peer_caps {
@@ -47,7 +49,7 @@ struct owly_awdl_radio_peer {
  /* Automatic per-peer HE -> VHT (802.11ac) fallback state. */
  bool he_fallback, he_verified;
  uint8_t he_ra_prev_mcs;
- uint32_t he_ra_seen;
+ uint32_t he_ra_seen, he_tx_acks;
  uint16_t he_tx_fails;
  uint64_t he_tx_first_fail_us;
  /* TX BlockAck (TID 0) state machine. */
@@ -84,6 +86,7 @@ static uint64_t owly_peer_ready_drops;
 static void owly_peer_delivery_run(struct work_struct *work);
 static void owly_peer_reorder_run(struct work_struct *work);
 static void owly_awdl_deliver_rx(struct sk_buff *skb);
+static bool owly_awdl_away(void);
 static struct ieee80211_channel *owly_sync_bound_channel(void);
 static int owly_sync_submit(struct ieee80211_channel *ch,const uint8_t *p,size_t n,bool data);
 static void owly_peer_edca_apply(bool burst,struct ieee80211_channel *ch);
@@ -331,7 +334,7 @@ static unsigned owly_peer_fill_tx_qos(struct owly_link_tx_qos_peer out[OWLY_RADI
    const uint8_t cap = owly_peer_amsdu_cap;
    if (legacy_fb || (bit_rate > 0u && bit_rate < 4000u)) {
     eff_amsdu = 0u;
-   } else if (bit_rate > 0u && bit_rate < 7000u) {
+   } else if (bit_rate > 0u && bit_rate < 5500u) {
     if (eff_amsdu > 3500u) eff_amsdu = 3500u;
    } else if (cap == 3u) {
     if (eff_amsdu > 4900u) eff_amsdu = 4900u;
@@ -479,6 +482,7 @@ static void owly_peer_reset_he_fallback(void)
   p->he_verified = false;
   p->he_ra_seen = 0;
   p->he_ra_prev_mcs = 0;
+  p->he_tx_acks = 0;
   p->he_tx_fails = 0;
   p->he_tx_first_fail_us = 0;
  }
@@ -489,6 +493,8 @@ static void owly_peer_tx_data_note(const uint8_t dst[6], bool acked)
 {
  if (!dst || !__atomic_load_n(&owly_peer_he_probing, __ATOMIC_ACQUIRE))
   return;
+ if (!acked && owly_awdl_away())
+  return;
  bool wake = false;
  const uint64_t now = glue_now_us();
  spin_lock(&owly_peer_lock);
@@ -497,6 +503,9 @@ static void owly_peer_tx_data_note(const uint8_t dst[6], bool acked)
   if (acked) {
    p->he_tx_fails = 0;
    p->he_tx_first_fail_us = 0;
+   if (p->he_tx_acks < OWLY_HE_VERIFY_TX_ACKS &&
+       ++p->he_tx_acks == OWLY_HE_VERIFY_TX_ACKS)
+    wake = true;
   } else {
    if (!p->he_tx_fails)
     p->he_tx_first_fail_us = now;
@@ -505,7 +514,10 @@ static void owly_peer_tx_data_note(const uint8_t dst[6], bool acked)
    const bool span_ok = p->he_tx_fails >= OWLY_HE_PROBE_MIN_FAILS &&
        now >= p->he_tx_first_fail_us &&
        now - p->he_tx_first_fail_us >= OWLY_HE_PROBE_SPAN_US;
-   if ((span_ok || p->he_tx_fails >= OWLY_HE_PROBE_HARD_FAILS) &&
+   const bool hard_ok = p->he_tx_fails >= OWLY_HE_PROBE_HARD_FAILS &&
+       now >= p->he_tx_first_fail_us &&
+       now - p->he_tx_first_fail_us >= OWLY_HE_PROBE_HARD_SPAN_US;
+   if ((span_ok || hard_ok) &&
        (p->he_tx_fails == OWLY_HE_PROBE_MIN_FAILS ||
         p->he_tx_fails == OWLY_HE_PROBE_HARD_FAILS ||
         (p->he_tx_fails & 3u) == 0u))
@@ -524,6 +536,8 @@ static void owly_peer_tx_amsdu_note(bool acked)
   __atomic_store_n(&owly_amsdu_verified, 1u, __ATOMIC_RELEASE);
   return;
  }
+ if (owly_awdl_away())
+  return;
  if (__atomic_add_fetch(&owly_amsdu_init_fails, 1u, __ATOMIC_ACQ_REL) == 6u) {
   __atomic_store_n(&owly_amsdu_fallback, 1u, __ATOMIC_RELEASE);
   IOLog("RTLAirLink AWDL TX A-MSDU: initial A-MSDUs not ACKed; falling back to single-MSDU\n");
@@ -783,6 +797,7 @@ static void owly_peer_refresh_rates(struct owly_awdl_radio_peer *p,
   p->he_verified = false;
   p->he_ra_seen = 0;
   p->he_ra_prev_mcs = 0;
+  p->he_tx_acks = 0;
   p->he_tx_fails = 0;
   p->he_tx_first_fail_us = 0;
   owly_peer_update_he_probing_locked();
@@ -824,6 +839,7 @@ static void owly_peer_check_he_fallback(struct owly_awdl_radio_peer *p,
  spin_lock(&owly_peer_lock);
  const uint16_t tx_fails = p->he_tx_fails;
  const uint64_t first_fail_us = p->he_tx_first_fail_us;
+ const uint32_t tx_acks = p->he_tx_acks;
  spin_unlock(&owly_peer_lock);
 
  if (reports > p->he_ra_seen) {
@@ -836,26 +852,41 @@ static void owly_peer_check_he_fallback(struct owly_awdl_radio_peer *p,
     reason = "ra-legacy";
    } else if (is_he && mcs <= 1u && reports >= 3u && rssi_strong) {
     reason = "ra-low-mcs";
-   } else if (is_he && mcs >= 3u && had_initial && mcs >= prev_mcs) {
+   } else if (is_he && ((mcs >= 3u && had_initial && mcs >= prev_mcs) ||
+                        (mcs >= 6u && tx_acks >= OWLY_HE_VERIFY_TX_ACKS))) {
     spin_lock(&owly_peer_lock);
     p->he_verified = true;
     p->he_tx_fails = 0;
     p->he_tx_first_fail_us = 0;
     owly_peer_update_he_probing_locked();
     spin_unlock(&owly_peer_lock);
-    IOLog("RTLAirLink AWDL peer %02x:%02x:%02x:%02x:%02x:%02x HE-SU verified: reports=%u mcs=%u\n",
+    IOLog("RTLAirLink AWDL peer %02x:%02x:%02x:%02x:%02x:%02x HE-SU verified: reports=%u mcs=%u acks=%u\n",
           p->mac[0], p->mac[1], p->mac[2], p->mac[3], p->mac[4], p->mac[5],
-          (unsigned)reports, (unsigned)mcs);
+          (unsigned)reports, (unsigned)mcs, (unsigned)tx_acks);
    }
   }
   p->he_ra_prev_mcs = is_he ? mcs : 0u;
+ } else if (!p->he_verified && reports >= 2u && is_he && mcs >= 6u &&
+            tx_acks >= OWLY_HE_VERIFY_TX_ACKS) {
+  spin_lock(&owly_peer_lock);
+  p->he_verified = true;
+  p->he_tx_fails = 0;
+  p->he_tx_first_fail_us = 0;
+  owly_peer_update_he_probing_locked();
+  spin_unlock(&owly_peer_lock);
+  IOLog("RTLAirLink AWDL peer %02x:%02x:%02x:%02x:%02x:%02x HE-SU verified: reports=%u mcs=%u acks=%u\n",
+        p->mac[0], p->mac[1], p->mac[2], p->mac[3], p->mac[4], p->mac[5],
+        (unsigned)reports, (unsigned)mcs, (unsigned)tx_acks);
  }
 
  if (!reason && !p->he_verified && rssi_ok) {
   const bool span_ok = tx_fails >= OWLY_HE_PROBE_MIN_FAILS &&
       first_fail_us && now >= first_fail_us &&
       now - first_fail_us >= OWLY_HE_PROBE_SPAN_US;
-  if (span_ok || tx_fails >= OWLY_HE_PROBE_HARD_FAILS)
+  const bool hard_ok = tx_fails >= OWLY_HE_PROBE_HARD_FAILS &&
+      first_fail_us && now >= first_fail_us &&
+      now - first_fail_us >= OWLY_HE_PROBE_HARD_SPAN_US;
+  if (span_ok || hard_ok)
    reason = "tx-unacked";
  }
 
@@ -865,6 +896,7 @@ static void owly_peer_check_he_fallback(struct owly_awdl_radio_peer *p,
  spin_lock(&owly_peer_lock);
  p->he_fallback = true;
  p->he_verified = false;
+ p->he_tx_acks = 0;
  p->he_tx_fails = 0;
  p->he_tx_first_fail_us = 0;
  owly_peer_update_he_probing_locked();

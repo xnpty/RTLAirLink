@@ -8356,10 +8356,32 @@ void rtw89_phy_set_bss_color(struct rtw89_dev *rtwdev,
 	enum rtw89_phy_idx phy_idx = rtwvif_link->phy_idx;
 	struct ieee80211_bss_conf *bss_conf;
 	u8 bss_color;
+#ifdef RTW89_MACOS
+	const struct rtw89_chip_info *chip = rtwdev->chip;
+	bool valid;
+#endif
 
 	rcu_read_lock();
 
 	bss_conf = rtw89_vif_rcu_dereference_link(rtwvif_link, true);
+#ifdef RTW89_MACOS
+	valid = bss_conf->he_support && vif->cfg.assoc &&
+		bss_conf->he_bss_color.enabled &&
+		bss_conf->he_bss_color.color != 0;
+	bss_color = valid ? bss_conf->he_bss_color.color : 0;
+
+	rcu_read_unlock();
+
+	if (!valid) {
+		if (chip->bss_clr_vld.addr) {
+			rtw89_phy_write32_idx(rtwdev, chip->bss_clr_vld.addr,
+					      chip->bss_clr_vld.mask, 0x0, phy_idx);
+			rtw89_phy_write32_idx(rtwdev, chip->bss_clr_map_reg,
+					      B_BSS_CLR_MAP_TGT, 0, phy_idx);
+		}
+		return;
+	}
+#else
 	if (!bss_conf->he_support || !vif->cfg.assoc) {
 		rcu_read_unlock();
 		return;
@@ -8368,6 +8390,7 @@ void rtw89_phy_set_bss_color(struct rtw89_dev *rtwdev,
 	bss_color = bss_conf->he_bss_color.color;
 
 	rcu_read_unlock();
+#endif
 
 	__rtw89_phy_set_bss_color(rtwdev, bss_color, vif->cfg.aid, phy_idx);
 }

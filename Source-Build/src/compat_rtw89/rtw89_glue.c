@@ -281,6 +281,8 @@ struct rtw89_glue_bss_entry {
     u32 scan_gen;               /* the scan it was last heard in */
     u16 beacon_int;
     u16 ies_len;
+    bool bcn_apple_hotspot;
+    bool presp_apple_hotspot;
     u8 ies[RTW89_GLUE_MAX_IES];
 };
 
@@ -330,6 +332,8 @@ static struct {
         u8 password_len;
     } want;
     u8 asked_bssid[ETH_ALEN];           /* macOS's choice, when a better one was joined */
+    u8 last_join_bssid[ETH_ALEN];       /* BSSID of the current/last join attempt */
+    enum rtw89_mlme_state last_mlme_state;
     bool powersave;                     /* macOS APPLE80211_IOC_POWERSAVE requested */
     bool powersave_off;                 /* boot-arg -rtw89nops */
     bool rejoin_off;                    /* rtw89_glue_set_rejoin(false) */
@@ -468,7 +472,7 @@ static spinlock_t owly_link_lock;
 static uint8_t owly_link_txbuf[OWLY_LINK_AMSDU_MAX];
 static struct ieee80211_vif *owly_core04c_vif;
 static bool owly_tx_ring_stalled;
-static bool owly_tx_reclaimed;
+static uint32_t owly_tx_reclaimed_cnt;
 static bool owly_tx_work_armed;
 static thread_call_t owly_tx_coalesce_call;
 static bool owly_tx_coalesce_armed;
@@ -1181,9 +1185,12 @@ static void glue_napi_post_poll(int done)
     if (!glue.up)
         return;
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
-    if (__atomic_exchange_n(&owly_tx_reclaimed, false, __ATOMIC_SEQ_CST) &&
-        __atomic_exchange_n(&owly_tx_ring_stalled, false, __ATOMIC_SEQ_CST))
+    if (__atomic_load_n(&owly_tx_ring_stalled, __ATOMIC_SEQ_CST) &&
+        __atomic_load_n(&owly_tx_reclaimed_cnt, __ATOMIC_ACQUIRE) >= 1u &&
+        __atomic_exchange_n(&owly_tx_ring_stalled, false, __ATOMIC_SEQ_CST)) {
+        __atomic_store_n(&owly_tx_reclaimed_cnt, 0u, __ATOMIC_RELAXED);
         wiphy_work_queue(glue_hw()->wiphy, &owly_sync_work.work);
+    }
 #endif
     if (!glue.ppdu_flush)
         return;
@@ -1601,6 +1608,21 @@ void rtw89_glue_awdl_rx_sample_stop(void)
 #endif
 #endif
 
+static bool glue_ies_apple_hotspot(const u8 *ies, size_t len, u16 beacon_int,
+                                   const u8 bssid[ETH_ALEN])
+{
+    const struct element *elem;
+    const bool local_mac = bssid && (bssid[0] & 0x02);
+
+    for_each_element_id(elem, WLAN_EID_VENDOR_SPECIFIC, ies, len) {
+        if (elem->datalen >= 4 &&
+            elem->data[0] == 0x00 && elem->data[1] == 0x17 && elem->data[2] == 0xf2 &&
+            (elem->data[3] == 0x06 || beacon_int >= 200 || local_mac))
+            return true;
+    }
+    return false;
+}
+
 /*
  * Remember a network from a beacon or probe response. Non-static so the smoke
  * test can feed it frames; everything else reaches it through glue_rx().
@@ -1653,6 +1675,19 @@ void rtw89_glue_note_bss(const u8 *frame, size_t len, u16 freq, s8 signal)
             e->pub.ssid_len = ssid->datalen;
             memcpy(e->pub.ssid, ssid->data, ssid->datalen);
             e->pub.ssid[ssid->datalen] = 0;
+        }
+        /* Track Apple Personal Hotspot vendor IE separately for Beacon vs
+         * Probe Response so a follow-up Probe Response lacking 00:17:f2 does
+         * not erase an earlier Beacon's indicator (or vice versa). */
+        {
+            const u16 bi = le16_to_cpu(mgmt->u.beacon.beacon_int);
+            const bool apple_hs = glue_ies_apple_hotspot(frame + fixed, len - fixed,
+                                                         bi, mgmt->bssid);
+
+            if (ieee80211_is_beacon(mgmt->frame_control))
+                e->bcn_apple_hotspot = apple_hs;
+            else
+                e->presp_apple_hotspot = apple_hs;
         }
         /* Keep the elements of a frame that names the network, if any did. */
         if ((has_ssid || !e->pub.ssid_len) && len - fixed <= RTW89_GLUE_MAX_IES) {
@@ -1780,14 +1815,14 @@ static void glue_bss_describe(struct rtw89_glue_bss_entry *e)
 
 
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
-/* Diagnostics: the TLV layout of an AWDL announcement (types and sizes),
- * with the start of each service record (TLV 2). Starts at the first TLV. */
+/* Diagnostics: the TLV layout of an AWDL announcement (types and sizes).
+ * Starts at the first TLV. Keep to one line so the 64 KB log ring retains
+ * rate, BlockAck, and roam history instead of filling with hex dumps. */
 static void owly_mi_describe(const char *tag, const uint8_t mac[6],
                              const uint8_t *p, size_t n)
 {
     char line[200];
     size_t at = 0, w = 0;
-    unsigned services = 0;
     line[0] = 0;
     while (n - at >= 3 && w + 12 < sizeof(line)) {
         const size_t size = (size_t)p[at + 1] | (size_t)p[at + 2] << 8;
@@ -1797,20 +1832,6 @@ static void owly_mi_describe(const char *tag, const uint8_t mac[6],
         at += 3 + size;
     }
     IOLog("OWLY MI %s %02x:%02x bytes=%u tlvs:%s\n", tag, mac[4], mac[5], (unsigned)n, line);
-    for (at = 0; n - at >= 3 && services < 12;) {
-        const size_t size = (size_t)p[at + 1] | (size_t)p[at + 2] << 8;
-        if (size > n - at - 3)
-            break;
-        if (p[at] == 2) {
-            char hex[100];
-            size_t h = 0;
-            for (size_t i = 0; i < size && i < 40 && h + 3 < sizeof(hex); i++)
-                h += (size_t)snprintf(hex + h, sizeof(hex) - h, "%02x", p[at + 3 + i]);
-            IOLog("OWLY MI %s svc[%u] len=%u %s\n", tag, services, (unsigned)size, hex);
-            services++;
-        }
-        at += 3 + size;
-    }
 }
 #endif
 /* ABI6 bridge into platform callbacks. Never assume that passing a frame
@@ -2001,6 +2022,7 @@ static void glue_rx(void *ctx, struct ieee80211_sta *sta, struct sk_buff *skb)
     const struct ieee80211_hdr *hdr = (const void *)skb->data;
     size_t len = skb->len;
 
+    rtw89_mlme_note_rx_frame(skb->data, len, (u32)status->flag, (u16)status->freq);
 #if defined(RTW89_MACOS) && defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
     if (len >= FCS_LEN)
         rtw89_awdl_rx_sample(OWLY_AWDL_SAMPLE_MAC80211, skb->data, len - FCS_LEN,
@@ -2375,7 +2397,8 @@ static void glue_tx_status(void *ctx, struct sk_buff *skb)
                       "device_done=%u\n", count, (unsigned)mdns, (unsigned)multicast,
                       (unsigned)is_amsdu, (unsigned)done);
         }
-        __atomic_store_n(&owly_tx_reclaimed, true, __ATOMIC_RELEASE);
+        if (__atomic_load_n(&owly_tx_ring_stalled, __ATOMIC_ACQUIRE))
+            __atomic_add_fetch(&owly_tx_reclaimed_cnt, 1u, __ATOMIC_RELEASE);
     } else if (skb && skb->len >= 40u && skb->data[0] == 0xd0u &&
                !(skb->data[4] & 1u) &&
                !memcmp(skb->data + 16, "\x00\x25\x00\xff\x94\x73", 6) &&
@@ -2391,9 +2414,9 @@ static void glue_tx_status(void *ctx, struct sk_buff *skb)
               (unsigned)skb->data[8], (unsigned)skb->data[9], (unsigned)acked);
         owly_notify_umi_tx_status(skb->data + 4, acked);
         if (__atomic_load_n(&owly_tx_ring_stalled, __ATOMIC_ACQUIRE))
-            __atomic_store_n(&owly_tx_reclaimed, true, __ATOMIC_RELEASE);
+            __atomic_add_fetch(&owly_tx_reclaimed_cnt, 1u, __ATOMIC_RELEASE);
     } else if (__atomic_load_n(&owly_tx_ring_stalled, __ATOMIC_ACQUIRE)) {
-        __atomic_store_n(&owly_tx_reclaimed, true, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&owly_tx_reclaimed_cnt, 1u, __ATOMIC_RELEASE);
     }
 #endif
 #if defined(RTW89_AWDL_CORE04F_ONE_SHOT) && RTW89_AWDL_CORE04F_ONE_SHOT
@@ -2422,6 +2445,35 @@ static bool glue_scanned_freq(u16 freq)
         if (req->channels[i]->center_freq == freq)
             return true;
     return false;
+}
+
+static void glue_bss_mark_stale(const u8 bssid[ETH_ALEN])
+{
+    unsigned int i;
+
+    if (is_zero_ether_addr(bssid))
+        return;
+    spin_lock(&glue.bss_lock);
+    for (i = 0; i < glue.n_bss; i++) {
+        if (ether_addr_equal(glue.bss[i].pub.bssid, bssid)) {
+            if ((bssid[0] & 0x02) &&
+                (glue.bss[i].bcn_apple_hotspot || glue.bss[i].presp_apple_hotspot)) {
+                /* Apple Personal Hotspot rotates its locally-administered BSSID
+                 * on each SoftAP restart: evict an unanswered BSSID immediately
+                 * so the next join discovers the live BSSID via directed scan
+                 * instead of burning another timeout cycle on the dead address. */
+                glue.n_bss--;
+                if (i != glue.n_bss)
+                    glue.bss[i] = glue.bss[glue.n_bss];
+            } else {
+                /* Keep visible for an immediate non-scan retry, but evict on the
+                 * very next completed scan of its channel if still unheard. */
+                glue.bss[i].last_seen = jiffies - GLUE_BSS_MAX_AGE - 1;
+            }
+            break;
+        }
+    }
+    spin_unlock(&glue.bss_lock);
 }
 
 static void glue_bss_expire(void)
@@ -2656,8 +2708,14 @@ static void owly_scc_filter_set(bool should_enable, unsigned int freq)
 static void glue_link_notify(void)
 {
     struct rtw89_mlme_status st;
+    enum rtw89_mlme_state prev_state = glue.last_mlme_state;
 
     rtw89_mlme_get_status(&st);
+    glue.last_mlme_state = st.state;
+    if ((prev_state == RTW89_MLME_AUTHENTICATING ||
+         prev_state == RTW89_MLME_ASSOCIATING) &&
+        st.state == RTW89_MLME_IDLE && st.last_error == -ETIMEDOUT)
+        glue_bss_mark_stale(glue.last_join_bssid);
 #if defined(OWLY_SCC_SOCIAL_RX) && OWLY_SCC_SOCIAL_RX
     if (glue.up) {
         const bool allow = owly_scc_rx_should_enable(
@@ -3527,7 +3585,7 @@ static void owly_sync_pause(bool clear)
     spin_unlock(&owly_link_lock);
     owly_sync_state.broadcast_mif_submitted=false;
     __atomic_store_n(&owly_tx_ring_stalled, false, __ATOMIC_RELAXED);
-    __atomic_store_n(&owly_tx_reclaimed, false, __ATOMIC_RELAXED);
+    __atomic_store_n(&owly_tx_reclaimed_cnt, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&owly_tx_work_armed, false, __ATOMIC_RELAXED);
 #endif
     if (owly_core04c_vif && owly_sync_state.handed_off && local->ops->flush)
@@ -4100,9 +4158,6 @@ static void owly_sync_work_run(struct wiphy *wiphy,struct wiphy_work *work)
     const u8 data_ch_dma = rtw89_chip_get_ch_dma(rtwdev, RTW89_TX_QSEL_BE_0);
     const bool can_reclaim = rtwdev && rtwdev->hci.ops &&
                              rtwdev->hci.ops->check_and_reclaim_tx_resource;
-    u32 tx_res = can_reclaim ?
-        rtw89_hci_check_and_reclaim_tx_resource(rtwdev, data_ch_dma) :
-        (budget + txbd_reserve);
     struct owly_link_tx_qos_peer qos_peers[OWLY_RADIO_PEERS];
     const unsigned n_qos_peers = owly_peer_fill_tx_qos(qos_peers);
     uint8_t max_target = 0u;
@@ -4114,15 +4169,23 @@ static void owly_sync_work_run(struct wiphy *wiphy,struct wiphy_work *work)
     const uint64_t drain_hold_us = (coal_us > 20u) ? (uint64_t)(coal_us - 20u) : (uint64_t)coal_us;
     __atomic_store_n(&owly_tx_work_armed, false, __ATOMIC_SEQ_CST);
     __atomic_store_n(&owly_tx_ring_stalled, false, __ATOMIC_RELAXED);
-    for (unsigned int i = 0; i < budget && owly_sync_state.active; i++) {
+    bool has_tx = false;
+    spin_lock(&owly_link_lock);
+    has_tx = owly_link_state.count != 0;
+    spin_unlock(&owly_link_lock);
+    u32 tx_res = (has_tx && can_reclaim) ?
+        rtw89_hci_check_and_reclaim_tx_resource(rtwdev, data_ch_dma) :
+        (budget + txbd_reserve);
+    for (unsigned int i = 0; has_tx && i < budget && owly_sync_state.active; i++) {
         if (can_reclaim && tx_res <= txbd_reserve) {
             if (doorbell >= 0) {
                 rtw89_core_tx_kick_off(rtwdev, doorbell);
                 doorbell = -1;
+                tx_res = rtw89_hci_check_and_reclaim_tx_resource(rtwdev, data_ch_dma);
             }
-            tx_res = rtw89_hci_check_and_reclaim_tx_resource(rtwdev, data_ch_dma);
             if (tx_res <= txbd_reserve) {
                 /* Store-then-recheck avoids a lost wakeup with NAPI RPQ. */
+                __atomic_store_n(&owly_tx_reclaimed_cnt, 0u, __ATOMIC_RELAXED);
                 __atomic_store_n(&owly_tx_ring_stalled, true, __ATOMIC_SEQ_CST);
                 tx_res = rtw89_hci_check_and_reclaim_tx_resource(rtwdev, data_ch_dma);
                 if (tx_res <= txbd_reserve) {
@@ -4171,6 +4234,7 @@ static void owly_sync_work_run(struct wiphy *wiphy,struct wiphy_work *work)
                     rtw89_core_tx_kick_off(rtwdev, doorbell);
                     doorbell = -1;
                 }
+                __atomic_store_n(&owly_tx_reclaimed_cnt, 0u, __ATOMIC_RELAXED);
                 __atomic_store_n(&owly_tx_ring_stalled, true, __ATOMIC_SEQ_CST);
                 if (can_reclaim) {
                     const u32 reclaimed =
@@ -4222,7 +4286,7 @@ static void owly_sync_work_run(struct wiphy *wiphy,struct wiphy_work *work)
             if (sent >= budget)
                 poll_delay = 0u;
             else if (ring_stalled)
-                poll_delay = 1000u; /* RPQ reclaim wakes immediately via glue_napi_post_poll */
+                poll_delay = 500u; /* RPQ reclaim wakes in batches via glue_napi_post_poll */
             else if (sent && __atomic_load_n(&owly_tx_work_armed, __ATOMIC_ACQUIRE))
                 poll_delay = 0u;
             else if (sent)
@@ -4490,10 +4554,12 @@ int rtw89_glue_awdl_config(bool set,unsigned number,void *data)
         if (number==135)
             __atomic_store_n(&owly_cfg_rssi_floor,owly_sync_state.native.peer_rssi,__ATOMIC_RELEASE);
         if (number==134 && !owly_sync_state.native.sync.state) {
+            const bool was_disabled=owly_sync_state.explicitly_disabled;
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
             owly_umi_fail_pending_locked();
 #endif
             owly_sync_request(&owly_sync_state,false);
+            owly_sync_state.explicitly_disabled=was_disabled;
             owly_sync_pause(false);
         } else {
             if (number==116 && owly_sync_state.active &&
@@ -4592,7 +4658,10 @@ static int owly_set_sync_enabled(bool enabled,bool vif_disabled)
         if (!enabled)
             owly_umi_fail_pending_locked();
 #endif
+        const bool was_disabled=owly_sync_state.explicitly_disabled;
         owly_sync_request(&owly_sync_state,enabled);
+        if (!enabled && !vif_disabled)
+            owly_sync_state.explicitly_disabled=was_disabled;
         if (!enabled) {
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
             if (vif_disabled)
@@ -4956,7 +5025,7 @@ static int glue_up_locked(void)
     owly_idle_move_us=owly_idle_policy_us=owly_idle_heard_us=0;
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
     __atomic_store_n(&owly_tx_ring_stalled, false, __ATOMIC_RELAXED);
-    __atomic_store_n(&owly_tx_reclaimed, false, __ATOMIC_RELAXED);
+    __atomic_store_n(&owly_tx_reclaimed_cnt, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&owly_tx_work_armed, false, __ATOMIC_RELAXED);
     __atomic_store_n(&owly_tx_coalesce_armed, false, __ATOMIC_RELAXED);
     __atomic_store_n(&owly_tx_coalesce_target, 0u, __ATOMIC_RELAXED);
@@ -5051,6 +5120,14 @@ void rtw89_glue_down(void)
 
     mutex_lock(&glue.cmd_lock);
     glue_down_locked();
+    /* Clear scan cache on explicit power-off / sleep (but not inside
+     * glue_down_locked(), which rtw89_glue_set_mac() invokes right before a
+     * Private Wi-Fi Address join). */
+    spin_lock(&glue.bss_lock);
+    glue.n_bss = 0;
+    spin_unlock(&glue.bss_lock);
+    eth_zero_addr(glue.last_join_bssid);
+    glue.last_mlme_state = RTW89_MLME_IDLE;
     mutex_unlock(&glue.cmd_lock);
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
     owly_peer_drain_rx(); /* callbacks can re-enter cmd/wiphy */
@@ -5226,7 +5303,7 @@ static int glue_scan_locked(const u8 *name, size_t name_len,
     unsigned int next_slice;
     u8 *ies;
     int band, i, ret;
-    bool awdl_scan=false;
+    bool awdl_scan=false, slice=false;
 
     if (!glue.up)
         return -ENETDOWN;
@@ -5266,7 +5343,10 @@ static int glue_scan_locked(const u8 *name, size_t name_len,
      * slices even without an AP.
      */
     {
-        bool slice = (glue.vif->cfg.assoc && !name && !n_want) || awdl_scan;
+        /* Only slice plain wildcard background scans; directed scans (by SSID
+         * or channel, e.g. Personal Hotspot join) must never be sliced or
+         * skipped past scan_slice_pos even while an AWDL peer is active. */
+        slice = !name && !n_want && (glue.vif->cfg.assoc || awdl_scan);
         const unsigned limit=awdl_scan ? OWLY_NATIVE_SCAN_CHANNELS : GLUE_SCAN_SLICE;
         unsigned int k = 0, taken = 0, from = slice ? glue.scan_slice_pos : 0;
 
@@ -5294,6 +5374,22 @@ static int glue_scan_locked(const u8 *name, size_t name_len,
                     continue;
                 req->channels[req->n_channels++] = &sband->channels[i];
                 taken++;
+            }
+        }
+        /* Wrap slice cursor if available channel count shrank (e.g. regdom). */
+        if (slice && !req->n_channels && from > 0 && k > 0) {
+            from = 0;
+            taken = 0;
+            for (band = 0; band < NUM_NL80211_BANDS; band++) {
+                sband = hw->wiphy->bands[band];
+                for (i = 0; sband && i < sband->n_channels; i++) {
+                    if (!glue_scan_channel(&sband->channels[i]))
+                        continue;
+                    if (taken == limit)
+                        break;
+                    req->channels[req->n_channels++] = &sband->channels[i];
+                    taken++;
+                }
             }
         }
         /* k is now the number of channels: wrap round (once the scan has
@@ -5346,7 +5442,8 @@ static int glue_scan_locked(const u8 *name, size_t name_len,
 #if defined(OWLY_AWDL_SOFTWARE_SYNC) && OWLY_AWDL_SOFTWARE_SYNC
         owly_sync_recheck();
 #endif
-        glue.scan_slice_pos = next_slice;
+        if (slice)
+            glue.scan_slice_pos = next_slice;
         if (glue.scan_connected)
             glue.scans_connected++;
         /*
@@ -5600,6 +5697,7 @@ static int glue_join_locked(const u8 *ssid, size_t ssid_len, const u8 *bssid, co
         bss.freq = best->pub.freq;
         bss.capability = best->pub.capability;
         bss.beacon_int = best->beacon_int;
+        bss.apple_hotspot = best->bcn_apple_hotspot || best->presp_apple_hotspot;
         memcpy(ies, best->ies, best->ies_len);
         bss.ies = ies;
         bss.ies_len = best->ies_len;
@@ -5630,6 +5728,7 @@ static int glue_join_locked(const u8 *ssid, size_t ssid_len, const u8 *bssid, co
             IOLog("[rtw89] the scan did not stop for the join; joining anyway\n");
     }
     wiphy_lock(hw->wiphy);
+    memcpy(glue.last_join_bssid, bss.bssid, ETH_ALEN);
     if (glue_ext)
         ret = rtw89_mlme_connect_ext(&bss, glue_ext_rsn_ie, glue_ext_rsn_len);
     else
@@ -6054,6 +6153,7 @@ static void glue_roam_work(struct work_struct *work)
         target.freq = best->pub.freq;
         target.capability = best->pub.capability;
         target.beacon_int = best->beacon_int;
+        target.apple_hotspot = best->bcn_apple_hotspot || best->presp_apple_hotspot;
         memcpy(ies, best->ies, best->ies_len);
         target.ies = ies;
         target.ies_len = best->ies_len;

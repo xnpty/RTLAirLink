@@ -402,14 +402,22 @@ static bool shared_slot_open(const struct owly_link_peer *p,uint8_t channel,
                              enum owly_link_tx_kind kind)
 {
     const unsigned slot=(seq/4u)&15u;
+    const unsigned until_slot=(unsigned)((OWLY_LINK_AW_US-phase+1023u)/1024u)+
+        (3u-(seq&3u))*16u;
     if(p->channels[slot]!=channel) {
         /* A '.' (0) slot is unspecified/infra, not another social channel.
-         * If the peer just sent us unicast data/ACKs on this channel within
-         * the current AW, keep unicast TX/ACKs flowing instead of stalling
-         * 200+ ms waiting for the next advertised slot. */
+         * Only keep unicast TX flowing if the peer actually sent unicast
+         * data/ACKs well AFTER this '.' slot began (>= 4 ms, past any slot-edge
+         * clock skew or stray tail ACK from the preceding open slot), within
+         * the last 4 ms, and before the 3 TU end-of-slot exit guard. */
+        const uint64_t slot_elapsed_us=(uint64_t)(seq&3u)*OWLY_LINK_AW_US+phase;
         if (kind == OWLY_LINK_TX_UNICAST && p->channels[slot] == 0u &&
             p->channel == channel && p->last_data_rx_us &&
-            now >= p->last_data_rx_us && now - p->last_data_rx_us <= OWLY_LINK_AW_US)
+            slot_elapsed_us >= OWLY_LINK_RECENT_ACTION_US &&
+            now >= p->last_data_rx_us &&
+            now - p->last_data_rx_us <= slot_elapsed_us - OWLY_LINK_RECENT_ACTION_US &&
+            now - p->last_data_rx_us <= OWLY_LINK_RECENT_ACTION_US &&
+            !(until_slot <= 3u && p->channels[(slot + 1u) & 15u] != channel))
             return true;
         return false;
     }
@@ -424,8 +432,6 @@ static bool shared_slot_open(const struct owly_link_peer *p,uint8_t channel,
         !peer_here && (!p->last_data_rx_us ||
                       (now>=p->last_data_rx_us && now-p->last_data_rx_us>OWLY_LINK_PEER_AWAKE_US));
     if(idle && phase>=OWLY_LINK_IDLE_AW_US)return false;
-    const unsigned until_slot=(unsigned)((OWLY_LINK_AW_US-phase+1023u)/1024u)+
-        (3u-(seq&3u))*16u;
     if(until_slot<=3u && p->channels[(slot+1u)&15u]!=channel)return false;
     if(!(seq&3u) && p->channels[(slot+15u)&15u]!=channel) {
         /* Our SCC radio stays tuned. Give a returning idle peer 1 TU to

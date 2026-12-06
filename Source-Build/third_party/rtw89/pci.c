@@ -1302,15 +1302,26 @@ static u32 __rtw89_pci_check_and_reclaim_tx_resource(struct rtw89_dev *rtwdev,
 	bd_cnt = rtw89_pci_get_avail_txbd_num(tx_ring);
 	wd_cnt = wd_ring->curr_num;
 
-	if (wd_cnt == 0 || bd_cnt == 0) {
+	/* Reclaim already-fetched TXBDs cheaply before touching RPQ so the
+	 * TX thread does not contend with NAPI RPQ completion batches when
+	 * wd_cnt still has headroom. */
+	if (bd_cnt <= 16) {
+		rtw89_pci_reclaim_txbd(rtwdev, tx_ring);
+		bd_cnt = rtw89_pci_get_avail_txbd_num(tx_ring);
+		wd_cnt = wd_ring->curr_num;
+	}
+
+	/* Match the AWDL/shared-ring TXBD reserve (16) so callers that pause
+	 * at <= 16 free TXBDs/TXWDs still trigger RPQ reclamation. */
+	if (wd_cnt <= 16 || bd_cnt <= 16) {
 		cnt = rtw89_pci_rxbd_recalc(rtwdev, rx_ring);
 		if (cnt)
 			rtw89_pci_release_tx(rtwdev, rx_ring, cnt);
-		else if (wd_cnt == 0)
+		else if (wd_cnt == 0 && bd_cnt > 16)
 			goto out_unlock;
 
 		bd_cnt = rtw89_pci_get_avail_txbd_num(tx_ring);
-		if (bd_cnt == 0)
+		if (bd_cnt <= 16)
 			rtw89_pci_reclaim_txbd(rtwdev, tx_ring);
 	}
 

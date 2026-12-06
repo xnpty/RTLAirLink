@@ -75,7 +75,13 @@ Slot slots[] = {
     {"OwlyEB1StatusTimerAvailable", Flag, 0, nullptr, false},
     {"OwlyEB1RuntimeInitAttempted", Flag, 0, nullptr, false},
     {"OwlyEB1RuntimeInitSucceeded", Flag, 0, nullptr, false},
-    {"OwlyEB1ServiceStopped", Flag, 0, nullptr, false}
+    {"OwlyEB1ServiceStopped", Flag, 0, nullptr, false},
+    {"OwlyEB1BT5Enabled", Flag, 0, nullptr, false},
+    {"OwlyEB1BT5RegisterResult", Number, 0, nullptr, false},
+    {"OwlyEB1BT5RouteInstalled", Flag, 0, nullptr, false},
+    {"OwlyEB1BT5PatchMask", Number, 0, nullptr, false},
+    {"OwlyEB1P2PDNSEnabled", Flag, 0, nullptr, false},
+    {"OwlyEB1P2PDNSPatchMask", Number, 0, nullptr, false}
 };
 
 Slot *find(const char *key, Kind kind)

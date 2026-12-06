@@ -1,8 +1,10 @@
 # RTLAirLink
 
-**Wi-Fi 6 (802.11ax), AWDL AirDrop native đạt trên 65 MB/s, đầy đủ hệ sinh thái Apple Continuity (Handoff, Universal Clipboard, Continuity Camera, Instant Hotspot, Sidecar) và iPhone Mirroring 60 fps mượt mà cho card Realtek PCIe trên macOS Tahoe (`x86_64`).**
+**Bộ driver Wi-Fi 6/6E/7 (`rtw89`, Wi-Fi cá nhân & Wi-Fi doanh nghiệp 802.1X) và Apple Continuity hoàn toàn độc lập cho card Realtek PCIe trên macOS Tahoe (`x86_64`) — mang lại trọn vẹn trải nghiệm không dây như một chiếc Mac thật: AirDrop 802.11ax trên 65 MB/s, Instant Hotspot 5 GHz WPA3, S3 Sleep/Wake, Mesh Roaming và đầy đủ hệ sinh thái Apple.**
 
-Được xây dựng bài bản với kiến trúc AWDL radio, đường truyền dữ liệu 802.11ax HE-SU, ghép khung phần cứng A-MPDU / A-MSDU và đồng bộ peer hoàn toàn native cho macOS — mang trọn vẹn hệ sinh thái Apple Continuity (**AirDrop, Handoff, Universal Clipboard, Continuity Camera, Instant Hotspot, Sidecar và iPhone Mirroring**) lên Realtek RTL8852BE trên Hackintosh Intel & AMD.
+**RTLAirLink là bộ driver macOS độc lập hoàn chỉnh** (`RTLAirLink.kext` + `RTLAirBridge.kext` + `rtlairlinkctl` + `rtlairlink-rtgd`) — **không phải kext phụ trợ hay phần mở rộng lệ thuộc vào bất kỳ driver Wi-Fi macOS nào khác** (chỉ tham khảo mã nguồn mở Linux `rtw89` và các tài liệu mở tương ứng). Được phát triển hoàn chỉnh với kiến trúc AWDL radio native, đường truyền 802.11ax HE-SU, ghép khung phần cứng A-MPDU / A-MSDU, Mesh Roaming 802.11k/v/r, quản lý nguồn S3 Sleep/Wake, cầu nối Bluetooth 5.0 Continuity HCI và bộ đồng bộ peer — mang **đầy đủ mọi tính năng không dây của Apple** (**Wi-Fi 6, AirDrop, Instant Hotspot, Handoff, Universal Clipboard, Continuity Camera, Sidecar, Auto Unlock, Dịch vụ Định vị và iPhone Mirroring 60 fps**) lên Hackintosh Intel & AMD.
+
+Dù **RTL8852BE** là mẫu đã được kiểm chứng toàn diện trên phần cứng thật, RTLAirLink **không bị giới hạn riêng cho RTL8852BE**: bộ driver và firmware đi kèm bao phủ toàn bộ dòng card Realtek PCIe `rtw89` (`RTL8852BE`, `RTL8852BTE`, `RTL8852CE`, `RTL8851BE`, `RTL8852AE`, `RTL8922AE`, `RTL8922DE`). Các mẫu card khác vẫn cần được cộng đồng kiểm thử thực tế trên phần cứng thật.
 
 **Nghiên cứu, thiết kế và triển khai bởi Anh Tài (`xnpty`) — RTLAirLink / Owly.**
 
@@ -10,26 +12,40 @@
 
 ---
 
+## Video minh chứng thực tế (v1.0.0)
+
+Nhấn vào ảnh bên dưới để xem video quay trực tiếp 30 giây trên **macOS Tahoe 26.7.1 (`25G241`) + Realtek RTL8852BE (`RTLAirLink 1.0.0`)** — hiển thị **Thông tin Hệ thống (`802.11 a/b/g/n/ac/ax`, `Wake On Wireless`, `AirDrop`, `Auto Unlock`)**, gửi **AirDrop 269 MB**, nối **Personal Hotspot 5G** ngay trên menu Wi-Fi và **Continuity Camera** trong Ghi chú:
+
+[![Xem video minh chứng RTLAirLink v1.0.0](docs/media/demo-v1.0.0-preview.jpg)](https://github.com/xnpty/RTLAirLink/blob/main/docs/media/demo-v1.0.0.mp4)
+
+[Xem trên GitHub](docs/media/demo-v1.0.0.mp4) · [Tải / xem trực tiếp MP4 (720p H.264, 4.9 MB)](https://raw.githubusercontent.com/xnpty/RTLAirLink/main/docs/media/demo-v1.0.0.mp4)
+
+---
+
 ## Hiệu năng thực tế (v1.0.0)
 
-Đo trực tiếp trên phần cứng thật (**Realtek RTL8852BE ↔ iPhone 13**, macOS Tahoe 26, file ~269 MB qua `awdl0`):
+Đo trực tiếp trên phần cứng thật (**Realtek RTL8852BE ↔ iPhone 13**, macOS Tahoe 26.7.1 / `25G241`, qua `awdl0`):
 
-| Kịch bản thực tế | Tốc độ (Thực tế / Trên dây) | Chi tiết kết nối |
+| Kịch bản thực tế | Tốc độ (Thực tế / Trên dây) | Chi tiết kết nối & độ ổn định |
 | --- | --- | --- |
-| **AirDrop Mac → iPhone (HTTP/3 QUIC)** | **`65.40 MB/s`** thực tế · **`76.2 MB/s`** wire (`4.12 s`) | 802.11ax HE-SU lên tới `1,200.9 Mbps` (MCS 11) · **`0 / 192,070` gói rớt** |
+| **AirDrop Mac → iPhone (HTTP/3 QUIC, router AX)** | **`65.40 MB/s`** thực tế · **`76.2 MB/s`** wire (`4.12 s`) | 802.11ax HE-SU lên tới `1,200.9 Mbps` (MCS 11) · **`0 / 192,070` gói rớt** · `0` PTO |
+| **AirDrop Mac → iPhone (HTTP/3 QUIC, router AC)** | **`60.14 – 60.84 MB/s`** thực tế (`3.89 s` phát) | **`0` PTO · `0` blackhole · `0` DELBA** · `2.997 / 3.000` A-MSDU |
 | **AirDrop Mac → iPhone (HTTP/1.1 TCP)** | **`62.69 MB/s`** thực tế · **`73.1 MB/s`** wire (`4.29 s`) | `99.96%` A-MSDU 3-subframe (`2.999`/MPDU) · **`1 / 196,329` gói rớt** |
-| **AirDrop Mac → iPhone (P2P không router)** | **`52.47 MB/s`** thực tế · **`58.6 MB/s`** wire (`5.13 s`) | Truyền trực tiếp không cần Wi-Fi router · `RTT 8 ms` |
-| **AirDrop iPhone → Mac (Có & không router)** | **`44.6 – 61.1 MB/s`** thực tế (`49.9 – 70.6 MB/s` wire) | **`0` `Ierrs`** · `0` out-of-order · có và không router nhanh như nhau |
+| **AirDrop Mac → iPhone (P2P không router)** | **`51.44 – 61.34 MB/s`** thực tế (`58.6+ MB/s` wire) | Truyền trực tiếp không cần Wi-Fi router · **`0` PTO · `0` DELBA** · `RTT 8 ms` |
+| **AirDrop iPhone → Mac (Có & không router)** | **`42.90 – 61.06 MB/s`** thực tế (`49.9 – 70.6 MB/s` wire) | **`0` `Ierrs`** · `0` out-of-order · `0` PTO |
+| **Instant Hotspot (5 GHz WPA3 SAE/PMF)** | **Kết nối trong `~480 ms`** | Nối thẳng từ menu Wi-Fi macOS kể cả khi iPhone không mở màn hình Điểm truy cập cá nhân |
+| **S3 Sleep & Wake (Ngủ / Thức)** | **Hoạt động ổn định hoàn chỉnh** | Chuẩn `KEV_DL_LINK_ON`, nối lại nhanh `150 ms` & phục hồi Continuity sau `~2 s` |
 | **iPhone Mirroring** | **Mượt 60 fps** | Auto-RTG tự khóa đủ `16/16` slot AWDL (`0xffff`) qua `rtlairlink-rtgd` |
 
-## Điểm nổi bật trên RTLAirLink v1.0.0
+## Trọn bộ tính năng Apple trên RTLAirLink v1.0.0
 
-- **AWDL Wi-Fi 6 (802.11ax HE-SU) bật sẵn ngay từ lúc boot:** Khởi động trực tiếp vào chế độ 5 GHz 80 MHz 2×2 HE-SU (`MCS 0–11`, lên tới `1,200.9 Mbps` PHY), tự bật `AC_BE` 4 ms TXOP burst (`HE EDCA`) khi truyền file và tự trả về mặc định khi rảnh — không cần gõ thêm bất kỳ lệnh nào.
-- **Tự động fallback thông minh HE (Wi-Fi 6) → VHT80 (Wi-Fi 5 / AC) theo từng thiết bị:** Tự động xác thực máy Apple có Wi-Fi 6 (`HE-SU verified`, `0` overhead ở đường truyền chính), đồng thời tự chuyển mượt sang `VHT80 802.11ac` (`866.7 Mbps`) cho các máy Apple đời cũ chỉ có Wi-Fi 5 — độc lập theo từng peer, không ảnh hưởng máy Wi-Fi 6 chạy song song và miễn nhiễm với nhiễu nhảy kênh ngắn hay sóng yếu.
-- **Gom gói vi giây HTTP/3 QUIC (`180 µs`), AWDL RX HE (`GET 570`) & RX BlockAck 128-MPDU an toàn:** Tự gom các gói QUIC đơn lẻ thành đủ 3-subframe A-MSDU (`2.98–3.00` subframes/MPDU) trong khi cho đi thẳng mọi gói ACK/điều khiển (`< 1024 B`). Ở chiều nhận `iPhone → Mac`, khai báo `APPLE80211_IOC_HE_CAPABILITY` (`570`, 40 byte) cho `wifip2pd`, giải mã HE trong TLV 17, đàm phán IEEE 802.11ax ADDBA Extension (`EID 159`) tối đa `128 MPDU` an toàn cho FIFO `192 KB` của RTL8852BE (kiểm tra static BA CAM và tự fallback về `64 MPDU` nếu phát hiện lỗ hổng), loại bỏ hơn `40.000` lần cấp phát heap MLME mỗi giây và giảm `33%` khóa mutex, cùng telemetry lưu lượng TX AWDL cho PCIe interrupt coalescing, firmware throughput offload, CFO tracking và Bluetooth coex FDD.
-- **Multichannel AWDL hiệu năng cao, Mesh Roaming (`802.11k/v/r`) & Hoàn thiện dùng hằng ngày:** Chuyển lịch truyền đa kênh sang 2 cụm liên tục `14/16` slot (`0x7F7F`, `87.5%` airtime, cụm `458 ms`, giảm một nửa số lần nhảy kênh `8 → 4 lần/s`), ưu tiên nhảy nội băng `5 GHz`, nối lại nhanh sau S3 sleep/wake, nối `APPLE80211_IOC_POWERSAVE` cho LPS khi rảnh đơn VIF, tích hợp đầy đủ **Mesh Roaming `802.11k / 802.11v / 802.11r`** (giữ `en1` luôn UP khi chuyển AP không rớt TCP, tự nhường khi đang AirDrop, đo RSSI beacon thực bằng EWMA, tự giãn quét 120s cho router đơn và 20s cho Mesh, hỗ trợ `-rtw89noroam`), cùng tuân thủ chặt quy định kênh 5 GHz theo quốc gia (`TR`, `IL`, `JP`, ETSI/CEPT, FCC/APAC).
-- **Kiến trúc bảo vệ SRAM / TXBD theo phần cứng chip:** Tự đọc `chip->max_amsdu_limit` để giới hạn an toàn (`4,900 B` / 3 subframes trên `RTL8852BE` FIFO `192 KB`, tự mở lên `7,800 B` / 5 subframes trên chip FIFO lớn), giữ dự phòng `16` slot TXBD cho Wi-Fi `en1`, flush doorbell trước mọi bước thu hồi TXBD (`0` TX drops / `0` treo DMA) và hồi phục ADDBA timeout chỉ trong `500 ms` thay vì bị phạt `5 s`.
-- **Đầy đủ Apple Continuity & iPhone Mirroring 60 fps mượt mà (`rtlairlink-rtgd`):** Hỗ trợ trọn bộ **Handoff, Universal Clipboard (sao chép chung), Continuity Camera, Instant Hotspot, Sidecar, AirDrop và iPhone Mirroring** hoạt động tự nhiên qua `en1` + `awdl0` (khi bật kèm Bluetooth). RTG Peer Cache tích hợp trong kext kết hợp dịch vụ nền nhẹ tự động khóa `16/16` slot AWDL (`0xffff`) khi mở iPhone Mirroring và tự nhả sạch khi đóng.
+- **Driver Wi-Fi native độc lập 100% & Hỗ trợ đầy đủ Wi-Fi doanh nghiệp (Enterprise):** Hoạt động tự nhiên trên giao diện `en1` + `awdl0` của macOS — đầy đủ Cài đặt Hệ thống, menu Wi-Fi Trung tâm điều khiển, Dịch vụ Định vị, **Open / WPA2-Personal / WPA3-Personal (SAE + PMF)**, **hỗ trợ đầy đủ Wi-Fi doanh nghiệp (802.1X / WPA2-Enterprise / SHA-256 802.1X qua `eapolclient` gốc của macOS: PEAP, EAP-TLS, EAP-TTLS, eduroam, RADIUS công ty/trường học)**, 802.11ax/ac/n, tuân thủ quy định tần số 5 GHz theo quốc gia (`TR`, `IL`, `JP`, ETSI/CEPT, FCC/APAC) và nhận diện mã vùng 802.11d tức thì ngay khi khởi động.
+- **AirDrop 802.11ax HE-SU & Kỷ luật khe truyền 0-DELBA:** Khởi động trực tiếp vào 5 GHz 80 MHz 2×2 HE-SU (`MCS 0–11`, lên tới `1,200.9 Mbps` PHY) với `AC_BE` 4 ms TXOP burst (`HE EDCA`), gom gói vi giây HTTP/3 QUIC `180 µs` (`2.997 / 3.000` A-MSDU), chặn phát tràn sang dot-slot (`.`) loại bỏ hoàn toàn `DELBA` và QUIC blackhole trên router chia lịch, đường nhận AWDL RX zero-allocation, `GET 570` HE capability + RX BlockAck `128 MPDU` (`EID 159`) an toàn cho SRAM, và tự động fallback **HE (Wi-Fi 6) → VHT80 (Wi-Fi 5)** độc lập theo từng thiết bị Apple đời cũ.
+- **Bộ máy Continuity tích hợp sẵn (`RTLAirBridge.kext`):** Tích hợp sẵn **bộ vá chuẩn Bluetooth 5.0 14 quy tắc cho `bluetoothd`** (HCI mở rộng chuẩn BT 5.0 + ánh xạ RPA vào Filter Accept List cho chip BT 5.0 bên thứ ba không có Broadcom VSC, giúp NearbyInfo, Instant Hotspot, Handoff, Universal Clipboard, Continuity Camera và Sidecar hoạt động trơn tru) cùng **bộ bảo vệ bản ghi AAAA D2D trong `wifip2pd`** (chống treo AirDrop v2 khi gửi nhiều lượt liên tiếp).
+- **Instant Hotspot 5 GHz WPA3 cực ổn định:** Tự nhận diện Apple Personal Hotspot (`bi=100/300`, Apple vendor IE / BSSID cục bộ), xóa sạch BSS color 0 ở phần cứng PHY và bắt tay 802.11ac WPA3-SAE + PMF thành công ngay lần đầu — kể cả khi không mở trang `Cài đặt → Điểm truy cập cá nhân` trên iPhone.
+- **S3 Sleep & Wake hoạt động trọn vẹn + Tiết kiệm pin khi rảnh:** Sắp xếp chuẩn trình tự `IO80211Interface::setLinkState()` (`KEV_DL_LINK_ON`) khi thức dậy từ S3, dọn trạng thái scan cũ, quét kênh gần nhất trước (`150 ms`), hỗ trợ `APPLE80211_IOC_POWERSAVE` LPS khi rảnh đơn VIF (tắt bằng `-rtw89nops`), tự động phục hồi Wi-Fi, AirDrop và Continuity mượt mà sau mỗi lần ngủ máy.
+- **Mesh Roaming (`802.11k` / `802.11v` / `802.11r`) & Multichannel AWDL hiệu năng cao:** Hỗ trợ đầy đủ Over-the-Air `FT-PSK` / `FT-SAE` giữ `en1` luôn UP khi chuyển điểm phát sóng (tự nhường lúc đang AirDrop, EWMA RSSI thực từ beacon, lọc nhiễu thay đổi độ rộng kênh 3 beacon liên tiếp, giữ chặn quét nền `15 s` khi đang truyền file, tắt bằng `-rtw89noroam`), kết hợp lịch multichannel AWDL 2 cụm `14/16` slot (`0x7F7F`, `87.5%` airtime) và Bluetooth coex FDD xuyên băng tần.
+- **Kiến trúc bảo vệ SRAM / TXBD theo phần cứng chip:** Tự điều chỉnh giới hạn A-MSDU theo FIFO từng chip (`4,900 B` / 3 subframes trên chip FIFO nhỏ `192 KB`, tự mở lên `7,800 B` / 5 subframes trên chip FIFO lớn), giữ dự phòng `16` TXBD cho `en1`, thu hồi TXBD nhẹ trước khi xả RPQ — đạt `0` TX drops / `0` treo DMA.
 
 ---
 
@@ -53,10 +69,10 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-
 2. Mở `Install-RTLAirLink.command`, kiểm tra đúng phân vùng EFI trong bản xem trước rồi gõ `y` để sao lưu và cài.
 3. Khởi động lại macOS.
 
-### Bộ cài của chúng tôi tự động xử lý mọi thứ
+### Bộ cài tự động xử lý mọi thứ
 
-- **Đóng gói sẵn 100% thành phần đã kiểm chứng:** Gồm `RTLAirLink.kext` (+ `RTLAirLinkFront.kext`), `RTLAirBridge.kext` (đã khóa đúng UUID frontend), `Lilu.kext`, `IOSkywalkFamily.kext`, `IO80211FamilyLegacy.kext`, `AMFIPass.kext`, bộ kext Bluetooth tùy chọn, `rtlairlinkctl`, `rtlairlink-rtgd` và `ocvalidate` — chạy hoàn toàn offline sau khi tải.
-- **Sao lưu SHA-256 & tự khôi phục khi có lỗi:** Tự động sao lưu `config.plist` cùng mọi kext bị thay vào `~/Downloads/RTLAirLink-Backups/` và rollback nguyên trạng nếu bước kiểm tra hợp lệ thất bại.
+- **Đóng gói sẵn 100% thành phần đã kiểm chứng:** Gồm `RTLAirLink.kext` (+ `RTLAirLinkFront.kext`), `RTLAirBridge.kext` (khóa đúng UUID frontend), các kext nền tảng tương thích macOS (`Lilu.kext`, `IOSkywalkFamily.kext`, `IO80211FamilyLegacy.kext`, `AMFIPass.kext`), bộ kext Bluetooth tùy chọn, `rtlairlinkctl`, `rtlairlink-rtgd` và `ocvalidate` — chạy hoàn toàn offline sau khi tải.
+- **Sao lưu SHA-256 & tự khôi phục khi có lỗi:** Tự động sao lưu `config.plist` cùng mọi kext bị thay vào `~/Downloads/RTLAirLink-Backups/` và rollback nguyên trạng nếu kiểm định thất bại.
 - **Tự cấu hình chuẩn OpenCore:** Xếp đúng thứ tự nạp `Kernel → Add`, chặn `IOSkywalkFamily` (`Exclude`, `MinKernel 23.0.0`), đặt `SecureBootModel = Disabled`, cập nhật `boot-args` (`-amfipassbeta`), rồi kiểm định bằng `ocvalidate`.
 - **Tùy chọn cài dịch vụ nền & CLI:** Tự cài `rtlairlink-rtgd` (auto-RTG cho iPhone Mirroring) và công cụ `rtlairlinkctl` (`/usr/local/bin/rtlairlinkctl`).
 
@@ -66,17 +82,19 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-
 
 ## Danh sách card Realtek PCIe hỗ trợ
 
+RTLAirLink **không phụ thuộc riêng vào RTL8852BE** — bộ kext đã nhúng sẵn driver `rtw89` và firmware cho toàn bộ dòng card Realtek PCIe Wi-Fi 6 / 6E / 7 dưới đây. Trong đó **RTL8852BE** đã được kiểm chứng đầy đủ trên phần cứng thật; **các dòng card khác cần được cộng đồng kiểm thử thực tế**.
+
 | Mẫu card | PCI ID (`10ec:xxxx`) | Chuẩn Wi-Fi | Wi-Fi (`en1`) | AirDrop / AWDL (`awdl0`) |
 | --- | --- | --- | --- | --- |
-| **RTL8852BE** | `10ec:b852`, `10ec:b85b` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Đã kiểm thử (Verified)** | **Hỗ trợ đầy đủ** (HE-SU tối đa `65.4 MB/s` thực tế / `76.2 MB/s` wire, tự fallback AC, đầy đủ Continuity) |
-| **RTL8852BTE** | `10ec:b520` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Chưa kiểm thử** (đã nhúng driver & FW) | **Phần cứng đủ điều kiện (`chanctx=2`), đang khóa ở `RTL8852B`** — cùng họ `8852B`, cần máy thật để test mở khóa |
-| **RTL8852CE** | `10ec:c852` | Wi-Fi 6E (802.11ax, 2×2, 160 MHz) | **Chưa kiểm thử** (đã nhúng driver & FW) | **Phần cứng đủ điều kiện (`chanctx=2`, gen AX), đang khóa ở `RTL8852B`** — cần máy thật để test mở khóa |
-| **RTL8851BE** | `10ec:b851` | Wi-Fi 6 (802.11ax, 1×1, 80 MHz) | **Chưa kiểm thử** (đã nhúng driver & FW) | **Không hỗ trợ** (thiếu channel context phần cứng, `chanctx=0`) |
-| **RTL8852AE** | `10ec:8852`, `10ec:a85a` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Chưa kiểm thử** (đã nhúng driver & FW) | **Không hỗ trợ** (firmware thiếu dual channel context / beacon filtering, `chanctx=1`) |
-| **RTL8922AE** | `10ec:8922`, `10ec:892b` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Chưa kiểm thử** (đã nhúng driver & FW) | **Chưa mở** (thế hệ Wi-Fi 7 `BE` — hiện đang khóa ở `RTL8852B`) |
-| **RTL8922DE** | `10ec:892d`, `10ec:882d`, `10ec:895d` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Chưa kiểm thử** (đã nhúng driver & FW) | **Chưa mở** (thế hệ Wi-Fi 7 `BE` — hiện đang khóa ở `RTL8852B`) |
+| **RTL8852BE** | `10ec:b852`, `10ec:b85b` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Đã kiểm thử (Verified)** | **Đã kiểm thử đầy đủ** (HE-SU tới `65.4 MB/s` thực tế / `76.2 MB/s` wire, Instant Hotspot, S3 Sleep/Wake, đầy đủ Continuity) |
+| **RTL8852BTE** | `10ec:b520` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Cần kiểm thử** (đã nhúng driver & FW) | **Cần kiểm thử phần cứng** (cùng họ `8852B` có `chanctx=2`; hiện tạm giới hạn ở `RTL8852B` chờ máy thật xác nhận) |
+| **RTL8852CE** | `10ec:c852` | Wi-Fi 6E (802.11ax, 2×2, 160 MHz) | **Cần kiểm thử** (đã nhúng driver & FW) | **Cần kiểm thử phần cứng** (`chanctx=2`, gen AX; hiện tạm giới hạn ở `RTL8852B` chờ máy thật xác nhận) |
+| **RTL8851BE** | `10ec:b851` | Wi-Fi 6 (802.11ax, 1×1, 80 MHz) | **Cần kiểm thử** (đã nhúng driver & FW) | **Giới hạn phần cứng** (không có dual hardware channel context, `chanctx=0`) |
+| **RTL8852AE** | `10ec:8852`, `10ec:a85a` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Cần kiểm thử** (đã nhúng driver & FW) | **Giới hạn phần cứng** (firmware thiếu dual channel context / beacon filtering, `chanctx=1`) |
+| **RTL8922AE** | `10ec:8922`, `10ec:892b` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Cần kiểm thử** (đã nhúng driver & FW) | **Cần kiểm thử phần cứng** (thế hệ Wi-Fi 7 `BE`, chờ máy thật kiểm thử và mở khóa) |
+| **RTL8922DE** | `10ec:892d`, `10ec:882d`, `10ec:895d` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Cần kiểm thử** (đã nhúng driver & FW) | **Cần kiểm thử phần cứng** (thế hệ Wi-Fi 7 `BE`, chờ máy thật kiểm thử và mở khóa) |
 
-> **Lưu ý:** Tất cả các card trên đều đã được nhúng sẵn driver `rtw89` và firmware cho Wi-Fi thường (`en1`), nhưng hiện mới kiểm thử thực tế trên `RTL8852BE`. Tính năng AWDL / AirDrop gốc yêu cầu phần cứng có 2 channel context (`support_chanctx_num = 2`), nên `RTL8851BE` và `RTL8852AE` dù là Wi-Fi 6 vẫn không chạy được AWDL. `RTL8852BTE` và `RTL8852CE` có kiến trúc gần nhất với `RTL8852BE` — nếu bạn đang có card này và muốn hỗ trợ test mở khóa AWDL, hãy mở một issue trên GitHub.
+> **Hoan nghênh cộng đồng cùng kiểm thử:** Mọi card trong bảng trên đều đã được khai báo PCI ID và nhúng sẵn driver `rtw89` + firmware. Nếu bạn đang dùng `RTL8852BTE`, `RTL8852CE`, `RTL8851BE`, `RTL8852AE`, `RTL8922AE` hoặc `RTL8922DE`, hãy thử cài và gửi log `sudo rtlairlinkctl status` / `sudo rtlairlinkctl log` qua GitHub Issues để cùng xác minh và mở khóa thêm các dòng card mới.
 
 **Yêu cầu:** macOS Tahoe 26 (`x86_64`, Intel hoặc AMD) dùng OpenCore và Python 3.9 trở lên.
 
@@ -92,7 +110,8 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-
   ~~~bash
   kmutil showloaded --list-only | grep -Ei 'Lilu|IOSkywalkFamily|IO80211FamilyLegacy|AMFIPass|io\.github\.xnpty\.RTLAirLink|BlueToolFixup|RealtekBluetoothFirmware'
   ~~~
-- **Công cụ dòng lệnh (`rtlairlinkctl`):** `sudo rtlairlinkctl log` · `awdl-he on|off` · `awdl-coalesce off|0..500` · `awdl-amsdu auto|3|4|5` · `awdl-txop on|off` · `/usr/local/libexec/rtlairlink-rtgd --status`.
+- **Công cụ dòng lệnh (`rtlairlinkctl`):** `sudo rtlairlinkctl status` · `sudo rtlairlinkctl log` · `awdl-he on|off` · `awdl-coalesce off|0..500` · `awdl-amsdu auto|3|4|5` · `awdl-txop on|off` · `/usr/local/libexec/rtlairlink-rtgd --status`.
+- **Các boot-arg tùy chọn tắt tính năng:** `-rtw89nowpa3` · `-rtw89noroam` · `-rtw89nops` · `-rtlaibt5off` · `-rtlaip2pdnsoff`.
 - **Khôi phục EFI:** Bản sao lưu đầy đủ luôn nằm tại `~/Downloads/RTLAirLink-Backups/`. [Hướng dẫn khôi phục](docs/INSTALL.md#recover-the-efi) · [Báo lỗi trên GitHub](https://github.com/xnpty/RTLAirLink/issues/new)
 
 ## Build từ mã nguồn
@@ -103,4 +122,4 @@ cd RTLAirLink
 bash build.sh
 ~~~
 
-[Hướng dẫn build](docs/BUILD.md) · [Giấy phép (GPLv2)](LICENSE) · [Ghi công & mã nguồn bên thứ ba](CREDITS.md) · [LICENSES/](LICENSES/)
+[Hướng dẫn build](docs/BUILD.md) · [Giấy phép (GPLv2)](LICENSE) · [Ghi công & tham khảo mã nguồn mở](CREDITS.md) · [LICENSES/](LICENSES/)

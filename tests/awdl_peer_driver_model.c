@@ -191,6 +191,7 @@ static void owly_awdl_deliver_rx(struct sk_buff *s)
 static struct {unsigned unused;} owly_sync_work;
 static void wiphy_delayed_work_queue(struct wiphy *w,void *work,unsigned delay)
 {assert(w==&phy && work==&owly_sync_work && !delay);++wakes;}
+static bool owly_awdl_away(void){return glue.scanning;}
 static struct ieee80211_channel *owly_sync_bound_channel(void){return &channel;}
 bool owly_link_unicast_action_tx_ready(struct owly_native_link *s,const uint8_t mac[6],uint64_t now)
 {assert(s==&owly_link_state && mac && now==current);return window_open && idle_query_open;}
@@ -307,6 +308,9 @@ static void tx_amsdu_and_idle_ba(void)
     assert(owly_peer_fill_tx_qos(q) == 1 && q[0].max_amsdu == 4900u && q[0].max_subframes == 3u && q[0].qos_sn == 42u);
     /* High rate (866.7 Mbps) keeps 4900 / 3 subframes. */
     p->sta->private.link.ra_report.bit_rate = 8667u;
+    assert(owly_peer_fill_tx_qos(q) == 1 && q[0].max_amsdu == 4900u && q[0].max_subframes == 3u);
+    /* Upper-mid rate (612 Mbps, HE MCS 6 / VHT MCS 7) keeps 4900 / 3 subframes. */
+    p->sta->private.link.ra_report.bit_rate = 6120u;
     assert(owly_peer_fill_tx_qos(q) == 1 && q[0].max_amsdu == 4900u && q[0].max_subframes == 3u);
     /* Medium rate (520 Mbps) caps to 3500 / 2 subframes. */
     p->sta->private.link.ra_report.bit_rate = 5200u;
@@ -546,22 +550,49 @@ static void he_to_vht_auto_fallback(void)
     owly_peer_close_all();
 
     /* 3. Wi-Fi 5 peer: consecutive un-ACKed HE frames over >=150ms -> VHT80 fallback,
-     * while a short 10ms off-channel burst does NOT false-trigger. */
+     * while short bursts (<80ms even at HARD_FAILS) and scan-away drops do NOT false-trigger. */
     reset();
     setup_vht80_peer(&owly_link_state.peers[0], remote, -45);
     open_peer();
     p = owly_peer_find(remote);
-    for (unsigned k = 0; k < OWLY_HE_PROBE_MIN_FAILS; ++k) {
-        current += 1000ull; /* 8ms total span < 150ms */
+    /* Rapid 32-MPDU A-MPDU loss over 5ms (<80ms) must NOT false-demote Wi-Fi 6! */
+    for (unsigned k = 0; k < OWLY_HE_PROBE_HARD_FAILS; ++k) {
+        current += 150ull;
         owly_peer_tx_data_note(remote, false);
     }
     owly_link_state.peers[0].last_rx_us = current;
     owly_peer_tick(&channel);
-    assert(p->applied_he && !p->he_fallback); /* short burst ignored */
+    assert(p->applied_he && !p->he_fallback);
     owly_peer_tx_data_note(remote, true); /* ACK resets fail streak */
     assert(p->he_tx_fails == 0u);
+    /* Un-ACKed frames while scanning/away are completely ignored. */
+    glue.scanning = true;
+    for (unsigned k = 0; k < OWLY_HE_PROBE_HARD_FAILS; ++k) {
+        current += 5000ull;
+        owly_peer_tx_data_note(remote, false);
+    }
+    glue.scanning = false;
+    assert(p->he_tx_fails == 0u);
+    owly_link_state.peers[0].last_rx_us = current;
+    owly_peer_tick(&channel);
+    assert(p->applied_he && !p->he_fallback);
+    /* Sustained >=8 un-ACKed frames over >=150ms falls back to VHT80. */
     for (unsigned k = 0; k < OWLY_HE_PROBE_MIN_FAILS; ++k) {
         current += 25000ull; /* 200ms span >= 150ms */
+        owly_peer_tx_data_note(remote, false);
+    }
+    owly_link_state.peers[0].last_rx_us = current;
+    owly_peer_tick(&channel);
+    assert(!p->applied_he && p->applied_vht && p->he_fallback);
+    owly_peer_close_all();
+
+    /* 3b. Sustained >=32 un-ACKed frames over 90ms (>=80ms, <150ms) triggers fast hard fallback. */
+    reset();
+    setup_vht80_peer(&owly_link_state.peers[0], remote, -45);
+    open_peer();
+    p = owly_peer_find(remote);
+    for (unsigned k = 0; k < OWLY_HE_PROBE_HARD_FAILS; ++k) {
+        current += 3000ull; /* 96ms total span */
         owly_peer_tx_data_note(remote, false);
     }
     owly_link_state.peers[0].last_rx_us = current;
@@ -619,6 +650,29 @@ static void he_to_vht_auto_fallback(void)
     assert(!p_ac->applied_he && p_ac->applied_vht && p_ac->he_fallback);
     assert(__atomic_load_n(&owly_peer_he_probing, __ATOMIC_ACQUIRE) == 0u);
     assert(edca_burst_on); /* EDCA stays ON for the active verified Wi-Fi 6 peer */
+    owly_peer_close_all();
+
+    /* 6. Real Wi-Fi 6 peer verifies HE immediately at reports=2 (even MCS 9->8 dip)
+     * once >=32 HE frames have been ACKed over the air. */
+    reset();
+    setup_vht80_peer(&owly_link_state.peers[0], remote, -40);
+    open_peer();
+    p = owly_peer_find(remote);
+    p->sta->private.link.owly_awdl_ra_reports = 1u;
+    p->sta->private.link.ra_report.txrate.flags = RATE_INFO_FLAGS_HE_MCS;
+    p->sta->private.link.ra_report.txrate.mcs = 9u;
+    owly_peer_tick(&channel);
+    for (unsigned k = 0; k < OWLY_HE_VERIFY_TX_ACKS; ++k)
+        owly_peer_tx_data_note(remote, true);
+    /* Still unverified at reports=1 (initial firmware RSSI guess before RA feedback). */
+    owly_peer_tick(&channel);
+    assert(p->applied_he && !p->he_verified && !p->he_fallback);
+    /* At reports=2 with HE MCS 8 (dip from 9), >=32 ACKs immediately verify HE-SU. */
+    p->sta->private.link.owly_awdl_ra_reports = 2u;
+    p->sta->private.link.ra_report.txrate.mcs = 8u;
+    owly_peer_tick(&channel);
+    assert(p->applied_he && p->he_verified && !p->he_fallback);
+    assert(__atomic_load_n(&owly_peer_he_probing, __ATOMIC_ACQUIRE) == 0u);
 
     channel.band = NL80211_BAND_2GHZ;
     aux.bss_conf.chanreq.oper.width = NL80211_CHAN_WIDTH_20;

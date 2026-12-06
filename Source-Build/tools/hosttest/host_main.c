@@ -1042,6 +1042,24 @@ static const uint8_t *sta_assoc_ext_ie(uint8_t ext_eid)
     return off + 3 <= ap.assoc_req_len ? ap.assoc_req + off : NULL;
 }
 
+/* A Vendor Specific (221) element of the last association request by OUI. */
+static const uint8_t *sta_assoc_vendor_ie(const uint8_t oui[3])
+{
+    size_t off = 24 + 4;
+
+    while (off + 2 <= ap.assoc_req_len) {
+        size_t elen = ap.assoc_req[off + 1];
+
+        if (off + 2 + elen > ap.assoc_req_len)
+            break;
+        if (ap.assoc_req[off] == 221 && elen >= 3 &&
+            memcmp(ap.assoc_req + off + 2, oui, 3) == 0)
+            return ap.assoc_req + off;
+        off += 2 + elen;
+    }
+    return NULL;
+}
+
 /* Authenticate and associate with the pretend AP answering. */
 static int join_testnet(const char *password, uint16_t assoc_status)
 {
@@ -1830,6 +1848,51 @@ static int test_wpa3(const uint8_t *gtk)
         rtw89_glue_leave();
     }
 
+    /* Apple Personal Hotspot (WPA2/WPA3 transition) with 0 EAPOL in WPA3-SAE:
+     * sends one Null Data wake at ~1 s, then tears down cleanly and falls back
+     * to WPA2-PSK at ~3 s so the handshake completes inside macOS's 10 s window */
+    {
+        static const uint8_t apple_hotspot_ie[] = {
+            0xdd, 0x0a, 0x00, 0x17, 0xf2, 0x06, 0x01, 0x01, 0x03, 0x03, 0x00, 0x00,
+        };
+        int null_n, auth_n, i;
+
+        ap_beacon_extra = apple_hotspot_ie;
+        ap_beacon_extra_len = sizeof(apple_hotspot_ie);
+        ap_send_beacon();
+        EXPECT(join_sae(AP_PASSWORD, false, false) == 0);
+        EXPECT(wait_link(RTW89_GLUE_LINK_ASSOCIATED));
+        ie = sta_assoc_ie(48);
+        EXPECT(ie && ie[19] == 8 && ie[20] == 0xc0);
+        null_n = ap.null_count;
+        auth_n = ap.auth_count;
+        for (i = 0; i < 120 && ap.auth_count == auth_n; i++) {
+            if (no_conn_monitor && (i == 25 || i == 50))
+                ap_send_beacon();
+            usleep(60 * 1000);
+        }
+        EXPECT(ap.null_count > null_n);
+        EXPECT(ap.auth_count > auth_n && ap.auth_alg == 0 && ap.auth_seq == 1);
+        ap_send_auth(0);
+        usleep(300 * 1000);
+        ap_send_assoc_resp(0);
+        EXPECT(wait_link(RTW89_GLUE_LINK_ASSOCIATED));
+        ie = sta_assoc_ie(48);
+        EXPECT(ie && ie[19] == 2 && ie[20] == 0);
+        ap_key_ver = 2;
+        ap_igtk = false;
+        rtw89_pbkdf2_sha1((const uint8_t *)AP_PASSWORD, strlen(AP_PASSWORD),
+                          (const uint8_t *)"testnet", 7, 4096, ap.pmk, 32);
+        EXPECT(ap_handshake_pmk(gtk, 1) == 0);
+        EXPECT(wait_link(RTW89_GLUE_LINK_CONNECTED));
+        EXPECT(sta_tx_test() == 0);
+        rtw89_glue_leave();
+        EXPECT(link_state() == RTW89_GLUE_LINK_DOWN);
+        ap_beacon_extra = NULL;
+        ap_beacon_extra_len = 0;
+        ap_send_beacon();
+    }
+
     ap_key_ver = 2;
     ap_igtk = false;
     ap_ies[AP_RSN_AKM] = 2;
@@ -2005,8 +2068,23 @@ static int test_join(void)
     ap_send_deauth(7);
     EXPECT(wait_link(RTW89_GLUE_LINK_DOWN));
     if (radio.enabled) {
-        RADIO_EXPECT(rtw89_glue_awdl_radio_status(&radio) == 0);
-        RADIO_EXPECT(radio.vif_registered && !radio.channel_bound && radio.releases == radio_base_releases+idle_warmup+3);
+        if (OWLY_NATIVE_PEER_DATA) {
+            for (int i = 0; i < 100; ++i) {
+                rtw89_glue_awdl_radio_status(&radio);
+                if (radio.channel_bound || radio.blocked)
+                    break;
+                usleep(10000);
+            }
+            /* Prior test_software_awdl_sync() ended with a temporary sync pause
+             * (SET 117=0), not a VIF disable, so standalone AWDL re-attaches. */
+            RADIO_EXPECT(radio.vif_registered && radio.channel_bound &&
+                         radio.releases == radio_base_releases+idle_warmup+3 &&
+                         radio.binds == radio_base_binds+idle_warmup+4);
+        } else {
+            RADIO_EXPECT(rtw89_glue_awdl_radio_status(&radio) == 0);
+            RADIO_EXPECT(radio.vif_registered && !radio.channel_bound &&
+                         radio.releases == radio_base_releases+idle_warmup+3);
+        }
     }
     rtw89_glue_link(&link);
     EXPECT(link.last_error == -2007);
@@ -2147,6 +2225,45 @@ static int test_join(void)
     rtw89_glue_leave();
     ap5_ies[AP5_VHT_OPER + 3] = 42;
 
+    /* 1-2 transient mismatched beacons must not disconnect an 80 MHz link,
+     * while 3 consecutive changed beacons tear down cleanly with -ENETRESET. */
+    {
+        bool prev_rejoin;
+
+        rtw89_glue_link(&link);
+        prev_rejoin = link.rejoin;
+        rtw89_glue_set_rejoin(false);
+        ap_send_beacon();
+        EXPECT(join_testnet(AP_PASSWORD, 0));
+        EXPECT(wait_link(RTW89_GLUE_LINK_ASSOCIATED));
+        ap_send_beacon(); /* establish 80 MHz reference beacon */
+        usleep(100 * 1000);
+        ap5_ies[AP5_VHT_OPER + 2] = 0;
+        ap5_ies[AP5_VHT_OPER + 3] = 0;
+        ap_send_beacon(); /* transient mismatch 1 */
+        ap_send_beacon(); /* transient mismatch 2 */
+        usleep(150 * 1000);
+        EXPECT(link_state() == RTW89_GLUE_LINK_ASSOCIATED);
+        ap5_ies[AP5_VHT_OPER + 2] = 1;
+        ap5_ies[AP5_VHT_OPER + 3] = 42;
+        ap_send_beacon(); /* normal 80 MHz beacon resets counter */
+        usleep(100 * 1000);
+        ap5_ies[AP5_VHT_OPER + 2] = 0;
+        ap5_ies[AP5_VHT_OPER + 3] = 0;
+        ap_send_beacon(); /* mismatch 1 again */
+        ap_send_beacon(); /* mismatch 2 again */
+        usleep(150 * 1000);
+        EXPECT(link_state() == RTW89_GLUE_LINK_ASSOCIATED);
+        ap_send_beacon(); /* mismatch 3 -> real channel width change */
+        EXPECT(wait_link(RTW89_GLUE_LINK_DOWN));
+        rtw89_glue_link(&link);
+        EXPECT(link.last_error == -102);
+        ap5_ies[AP5_VHT_OPER + 2] = 1;
+        ap5_ies[AP5_VHT_OPER + 3] = 42;
+        rtw89_glue_leave();
+        rtw89_glue_set_rejoin(prev_rejoin);
+    }
+
     /* ---- the same network with 802.11ax ---- */
     ap_he = true;
     ap_he_resp = true;
@@ -2170,10 +2287,14 @@ static int test_join(void)
         /* our HE capabilities: no PPE thresholds, rates for 80 MHz only, and
          * of the widths 40/80 MHz on 5 GHz alone */
         const uint8_t *he = sta_assoc_ext_ie(35);
+        const uint8_t *ext = sta_assoc_ie(127);
+        const uint8_t *vht = sta_assoc_ie(191);
 
         EXPECT(he && he[1] == 22 && he[3 + 6] == 0x04);
         EXPECT(he && he[3 + 17] == 0xfa && he[3 + 18] == 0xff);
-        EXPECT(sta_assoc_ie(191) != NULL);
+        EXPECT(vht != NULL);
+        /* IEEE 802.11-2020 Table 9-34: Extended Capabilities before VHT and HE */
+        EXPECT(ext && vht && he && ext < vht && vht < he);
     }
     EXPECT(ap_handshake(gtk1, 1) == 0);
     EXPECT(wait_link(RTW89_GLUE_LINK_CONNECTED));
@@ -2196,6 +2317,187 @@ static int test_join(void)
         EXPECT(wait_count(&ap.addba_req[2].count, n));
         EXPECT((ap.addba_req[2].capab & 0xffc0) == 128 << 6 && ap.addba_req[2].ext == 0x01);
     }
+    rtw89_glue_leave();
+    EXPECT(link_state() == RTW89_GLUE_LINK_DOWN);
+
+    /* HE Operation with BSS_COLOR_DISABLED (bit 31) and non-zero raw color (5):
+     * color must be ignored (clamped to 0) and 802.11ax join still succeeds */
+    ap_he_ies[AP_HE_OPER + 6] = 0x85;
+    ap_send_beacon();
+    EXPECT(join_testnet(AP_PASSWORD, 0));
+    EXPECT(wait_link(RTW89_GLUE_LINK_ASSOCIATED));
+    rtw89_glue_link(&link);
+    EXPECT(link.mode == 3 && link.width == 80);
+    EXPECT(ap_handshake(gtk1, 1) == 0);
+    EXPECT(wait_link(RTW89_GLUE_LINK_CONNECTED));
+    rtw89_glue_leave();
+    EXPECT(link_state() == RTW89_GLUE_LINK_DOWN);
+    ap_he_ies[AP_HE_OPER + 6] = 0x05;
+    ap_send_beacon();
+
+    /* 802.11ax AP that accepts association but never sends EAPOL M1 (0 EAPOL):
+     * after MLME_HE_KEY_FALLBACK_WAIT (3 s), retry automatically as 802.11ac */
+    {
+        int auth_n, i;
+
+        EXPECT(join_testnet(AP_PASSWORD, 0));
+        EXPECT(wait_link(RTW89_GLUE_LINK_ASSOCIATED));
+        rtw89_glue_link(&link);
+        EXPECT(link.mode == 3 && sta_assoc_ext_ie(35) != NULL);
+        auth_n = ap.auth_count;
+        for (i = 0; i < 100 && ap.auth_count == auth_n; i++) {
+            if (no_conn_monitor && (i == 25 || i == 50))
+                ap_send_beacon();
+            usleep(50 * 1000);
+        }
+        EXPECT(ap.auth_count > auth_n);
+        ap_send_auth(0);
+        usleep(300 * 1000);
+        ap_send_assoc_resp(0);
+        EXPECT(wait_link(RTW89_GLUE_LINK_ASSOCIATED));
+        rtw89_glue_link(&link);
+        EXPECT(link.mode == 2 && link.width == 80 &&
+               !sta_assoc_ext_ie(35) && sta_assoc_ie(191) != NULL);
+        EXPECT(ap_handshake(gtk1, 1) == 0);
+        EXPECT(wait_link(RTW89_GLUE_LINK_CONNECTED));
+        EXPECT(sta_tx_test() == 0);
+        rtw89_glue_leave();
+        EXPECT(link_state() == RTW89_GLUE_LINK_DOWN);
+    }
+
+    /* immediate retry against the same BSSID hits the 600 s no-HE cache and
+     * joins directly in 802.11ac without waiting out another 3 s HE stall;
+     * a rotated locally-administered BSSID with the same SSID also hits it;
+     * explicit ax on clears the cache back to 802.11ax */
+    EXPECT(join_testnet(AP_PASSWORD, 0));
+    EXPECT(wait_link(RTW89_GLUE_LINK_ASSOCIATED));
+    rtw89_glue_link(&link);
+    EXPECT(link.mode == 2 && link.width == 80 &&
+           !sta_assoc_ext_ie(35) && sta_assoc_ie(191) != NULL);
+    rtw89_glue_leave();
+    EXPECT(link_state() == RTW89_GLUE_LINK_DOWN);
+    {
+        const uint8_t orig_last = ap_mac[5];
+
+        ap_mac[5] = 0x06; /* rotated local-MAC SoftAP BSSID, same SSID */
+        ap_send_beacon();
+        EXPECT(rtw89_glue_join_password((const uint8_t *)ap_ssid, strlen(ap_ssid),
+                                        ap_mac, AP_PASSWORD, strlen(AP_PASSWORD)) == 0);
+        ap_send_auth(0);
+        usleep(300 * 1000);
+        ap_send_assoc_resp(0);
+        EXPECT(wait_link(RTW89_GLUE_LINK_ASSOCIATED));
+        rtw89_glue_link(&link);
+        EXPECT(link.mode == 2 && link.width == 80 &&
+               !sta_assoc_ext_ie(35) && sta_assoc_ie(191) != NULL);
+        rtw89_glue_leave();
+        EXPECT(link_state() == RTW89_GLUE_LINK_DOWN);
+        ap_mac[5] = orig_last;
+    }
+    rtw89_glue_set_ax(true);
+
+    /* Apple Personal Hotspot detection:
+     *  - 00:17:f2 type 0x06 joins directly in 802.11ac on the first attempt;
+     *  - other 00:17:f2 subtype (e.g. 0x0a) on a locally-administered BSSID
+     *    also joins in 802.11ac (iOS SoftAP with random MAC);
+     *  - other 00:17:f2 subtype at bi=100 on a universal BSSID stays 802.11ax */
+    {
+        static const uint8_t apple_hotspot_ie[] = {
+            0xdd, 0x0a, 0x00, 0x17, 0xf2, 0x06, 0x01, 0x01, 0x03, 0x03, 0x00, 0x00,
+        };
+        static const uint8_t apple_other_ie[] = {
+            0xdd, 0x06, 0x00, 0x17, 0xf2, 0x0a, 0x00, 0x00,
+        };
+        static const uint8_t apple_oui[3] = { 0x00, 0x17, 0xf2 };
+        static const uint8_t expected_hs_ie[] = {
+            0xdd, 0x0b, 0x00, 0x17, 0xf2, 0x0b, 0x00, 0x01, 0x04, 0x01, 0x00, 0x00, 0x00,
+        };
+        const uint8_t *vie;
+        const uint8_t orig_b0 = ap_mac[0];
+
+        ap_beacon_extra = apple_hotspot_ie;
+        ap_beacon_extra_len = sizeof(apple_hotspot_ie);
+        ap_send_beacon();
+        EXPECT(join_testnet(AP_PASSWORD, 0));
+        EXPECT(wait_link(RTW89_GLUE_LINK_ASSOCIATED));
+        rtw89_glue_link(&link);
+        vie = sta_assoc_vendor_ie(apple_oui);
+        EXPECT(link.mode == 2 && link.width == 80 &&
+               !sta_assoc_ext_ie(35) && sta_assoc_ie(191) != NULL &&
+               vie != NULL && vie[1] == 11 &&
+               memcmp(vie, expected_hs_ie, sizeof(expected_hs_ie)) == 0);
+        EXPECT(ap_handshake(gtk1, 1) == 0);
+        EXPECT(wait_link(RTW89_GLUE_LINK_CONNECTED));
+        EXPECT(sta_tx_test() == 0);
+        rtw89_glue_leave();
+        EXPECT(link_state() == RTW89_GLUE_LINK_DOWN);
+
+        ap_beacon_extra = apple_other_ie;
+        ap_beacon_extra_len = sizeof(apple_other_ie);
+        ap_send_beacon(); /* local MAC (0x02): treated as Apple SoftAP -> 802.11ac + InstantHS IE */
+        EXPECT(join_testnet(AP_PASSWORD, 0));
+        EXPECT(wait_link(RTW89_GLUE_LINK_ASSOCIATED));
+        rtw89_glue_link(&link);
+        vie = sta_assoc_vendor_ie(apple_oui);
+        EXPECT(link.mode == 2 && link.width == 80 &&
+               !sta_assoc_ext_ie(35) && sta_assoc_ie(191) != NULL &&
+               vie != NULL && vie[1] == 11 &&
+               memcmp(vie, expected_hs_ie, sizeof(expected_hs_ie)) == 0);
+        rtw89_glue_leave();
+        EXPECT(link_state() == RTW89_GLUE_LINK_DOWN);
+
+        ap_mac[0] = 0x00; /* universal MAC: unrelated Apple OUI stays 802.11ax, no InstantHS IE */
+        ap_send_beacon();
+        EXPECT(rtw89_glue_join_password((const uint8_t *)ap_ssid, strlen(ap_ssid),
+                                        ap_mac, AP_PASSWORD, strlen(AP_PASSWORD)) == 0);
+        ap_send_auth(0);
+        usleep(300 * 1000);
+        ap_send_assoc_resp(0);
+        EXPECT(wait_link(RTW89_GLUE_LINK_ASSOCIATED));
+        rtw89_glue_link(&link);
+        EXPECT(link.mode == 3 && link.width == 80 && sta_assoc_ext_ie(35) != NULL &&
+               sta_assoc_vendor_ie(apple_oui) == NULL);
+        rtw89_glue_leave();
+        EXPECT(link_state() == RTW89_GLUE_LINK_DOWN);
+        ap_mac[0] = orig_b0;
+
+        /* Dead rotated local-MAC Apple Personal Hotspot BSSID: auth timeout
+         * must immediately evict it from the scan cache so the next join
+         * returns -ENOENT (-2) and triggers a fresh scan for the new BSSID. */
+        {
+            static const uint8_t dead_bssid[6] = { 0x4a, 0x9d, 0x1a, 0xba, 0xd4, 0x76 };
+            uint8_t saved_mac[6];
+
+            memcpy(saved_mac, ap_mac, 6);
+            memcpy(ap_mac, dead_bssid, 6);
+            ap_beacon_extra = apple_hotspot_ie;
+            ap_beacon_extra_len = sizeof(apple_hotspot_ie);
+            ap_send_beacon();
+            memcpy(ap_mac, saved_mac, 6);
+            /* Join dead_bssid with no AP answering -> auth timeout -> evicted */
+            EXPECT(rtw89_glue_join_password((const uint8_t *)ap_ssid, strlen(ap_ssid),
+                                            dead_bssid, AP_PASSWORD, strlen(AP_PASSWORD)) == 0);
+            EXPECT(wait_link(RTW89_GLUE_LINK_DOWN));
+            EXPECT(rtw89_glue_join_password((const uint8_t *)ap_ssid, strlen(ap_ssid),
+                                            dead_bssid, AP_PASSWORD, strlen(AP_PASSWORD)) == -2);
+        }
+
+        ap_beacon_extra = NULL;
+        ap_beacon_extra_len = 0;
+        ap_send_beacon();
+    }
+
+    /* 802.11ax AP where M1 arrived (eapol_rx > 0, e.g. wrong password):
+     * must stay in 802.11ax across the 3 s probe without falling back */
+    EXPECT(join_testnet("not the password", 0));
+    EXPECT(wait_link(RTW89_GLUE_LINK_ASSOCIATED));
+    EXPECT(ap_handshake(gtk1, 1) == 1);
+    usleep(1600 * 1000);
+    if (no_conn_monitor)
+        ap_send_beacon();
+    usleep(1800 * 1000);
+    rtw89_glue_link(&link);
+    EXPECT(link.state == RTW89_GLUE_LINK_ASSOCIATED && link.mode == 3);
     rtw89_glue_leave();
     EXPECT(link_state() == RTW89_GLUE_LINK_DOWN);
 
@@ -2246,6 +2548,27 @@ static int test_join(void)
     EXPECT(ap_handshake(gtk1, 1) == 0);
     EXPECT(wait_link(RTW89_GLUE_LINK_CONNECTED));
     EXPECT(sta_tx_test() == 0);
+    /* Temporary sync pause (SET 117=0, vif_disabled=0) while connected must NOT
+     * block standalone AWDL channel hold or service readiness after disconnect;
+     * explicit VIF disable must release standalone until VIF enable. */
+#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+    if (radio.enabled) {
+        RADIO_EXPECT(rtw89_glue_awdl_sync_enable(false) == 0);
+        rtw89_glue_leave();
+        EXPECT(link_state() == RTW89_GLUE_LINK_DOWN);
+        usleep(100 * 1000);
+        RADIO_EXPECT(rtw89_glue_awdl_service_ready());
+        RADIO_EXPECT(rtw89_glue_awdl_vif_disable() == 0);
+        usleep(100 * 1000);
+        RADIO_EXPECT(!rtw89_glue_awdl_service_ready());
+        /* Redundant SET 117=0 while VIF is disabled must not clear VIF disable. */
+        RADIO_EXPECT(rtw89_glue_awdl_sync_enable(false) == 0);
+        RADIO_EXPECT(!rtw89_glue_awdl_service_ready());
+        RADIO_EXPECT(rtw89_glue_awdl_vif_enable() == 0);
+        usleep(100 * 1000);
+        RADIO_EXPECT(rtw89_glue_awdl_service_ready());
+    } else
+#endif
     rtw89_glue_leave();
     ap_he = false;
     ap_send_beacon();
@@ -2546,6 +2869,11 @@ static int test_probed_device(void)
         rtw89_glue_down();
         failures += test_radio_after_down();
         EXPECT(!rtw89_glue_is_up() && !rtw89_glue_scanning());
+        {
+            struct rtw89_glue_bss cleared[4];
+
+            EXPECT(rtw89_glue_scan_results(cleared, 4) == 0);
+        }
         printf("== radio down\n");
 
         /* Sleep and wake: down while it was in use, then up again on the

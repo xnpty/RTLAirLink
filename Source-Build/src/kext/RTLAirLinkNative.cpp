@@ -579,10 +579,10 @@ bool RTLAirLink::connectFront()
     _front = front;
 #if defined(OWLY_ABI6_FRONT_BRIDGE) && OWLY_ABI6_FRONT_BRIDGE
     /* No RX callback may enter until both halves of ABI v6 are connected. */
-    IOLockLock(_owlyRxGateLock);
+    IOSimpleLockLock(_owlyRxGateLock);
     _nativeClosing = false;
     const bool rxGateOpened = owly_abi6_gate_open(&_owlyRxGate);
-    IOLockUnlock(_owlyRxGateLock);
+    IOSimpleLockUnlock(_owlyRxGateLock);
     if (!rxGateOpened) {
         LOG("ABI6 RX gate refused open; disconnecting incomplete frontend");
         disconnectFront();
@@ -612,7 +612,7 @@ bool RTLAirLink::awdlHandoff(uint32_t kind, const uint8_t *raw, size_t len,
     struct owly_abi6_packet *rxPool = nullptr;
     volatile SInt32 *rxPoolBusy = nullptr;
     if (!_owlyRxGateLock) return false;
-    IOLockLock(_owlyRxGateLock);
+    IOSimpleLockLock(_owlyRxGateLock);
     if (!_halting && !_asleep && _native && _ns &&
         _ns->front.owly_rx_handoff && owly_abi6_gate_enter(&_owlyRxGate)) {
         handoff = _ns->front.owly_rx_handoff;
@@ -620,7 +620,7 @@ bool RTLAirLink::awdlHandoff(uint32_t kind, const uint8_t *raw, size_t len,
         rxPool = _ns->rxPool;
         rxPoolBusy = _ns->rxPoolBusy;
     }
-    IOLockUnlock(_owlyRxGateLock);
+    IOSimpleLockUnlock(_owlyRxGateLock);
     if (!handoff) return false;
 
     bool ok = false;
@@ -657,9 +657,9 @@ bool RTLAirLink::awdlHandoff(uint32_t kind, const uint8_t *raw, size_t len,
         }
     }
 
-    IOLockLock(_owlyRxGateLock);
+    IOSimpleLockLock(_owlyRxGateLock);
     (void)owly_abi6_gate_leave(&_owlyRxGate);
-    IOLockUnlock(_owlyRxGateLock);
+    IOSimpleLockUnlock(_owlyRxGateLock);
     return ok;
 }
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
@@ -674,18 +674,18 @@ void RTLAirLink::nativeUmiTxStatus(void *ctx,const uint8_t dst[6],bool acked)
     if(!self || !dst || (dst[0]&1u) || !self->_owlyRxGateLock)return;
     void (*fn)(void *,const uint8_t[6],bool)=nullptr;
     void *fctx=nullptr;
-    IOLockLock(self->_owlyRxGateLock);
+    IOSimpleLockLock(self->_owlyRxGateLock);
     if(!self->_halting && !self->_asleep && self->_native && self->_ns &&
        self->_ns->front.owly_umi_status && owly_abi6_gate_enter(&self->_owlyRxGate)) {
         fn=self->_ns->front.owly_umi_status;
         fctx=self->_ns->front.ctx;
     }
-    IOLockUnlock(self->_owlyRxGateLock);
+    IOSimpleLockUnlock(self->_owlyRxGateLock);
     if(!fn)return;
     fn(fctx,dst,acked);
-    IOLockLock(self->_owlyRxGateLock);
+    IOSimpleLockLock(self->_owlyRxGateLock);
     (void)owly_abi6_gate_leave(&self->_owlyRxGate);
-    IOLockUnlock(self->_owlyRxGateLock);
+    IOSimpleLockUnlock(self->_owlyRxGateLock);
 }
 uint32_t RTLAirLink::backNativeOutput(void *ctx,mbuf_t m)
 {
@@ -751,15 +751,15 @@ void RTLAirLink::disconnectFront()
     /* Close admission under same lock as enter(), BEFORE _ns can be freed.
      * Do NOT hold gate during wait: active callback must be able to leave. */
     if (_owlyRxGateLock) {
-        IOLockLock(_owlyRxGateLock);
+        IOSimpleLockLock(_owlyRxGateLock);
         owly_abi6_gate_close(&_owlyRxGate);
         _nativeClosing = true;
-        IOLockUnlock(_owlyRxGateLock);
+        IOSimpleLockUnlock(_owlyRxGateLock);
         unsigned int ms = 0;
         for (;;) {
-            IOLockLock(_owlyRxGateLock);
+            IOSimpleLockLock(_owlyRxGateLock);
             const bool drained = owly_abi6_gate_drained(&_owlyRxGate);
-            IOLockUnlock(_owlyRxGateLock);
+            IOSimpleLockUnlock(_owlyRxGateLock);
             if (drained) break;
             IOSleep(1);
             if (++ms % 5000 == 0)
@@ -993,10 +993,16 @@ int RTLAirLink::backEnable(void *ctx, bool on)
     int ret = 0;
 
     IOLockLock(me->_commandLock);
-    if (on)
-        ret = me->radioUp();
-    else
+    if (on) {
+        if (me->_halting)
+            ret = -100;
+        else if (me->_asleep)
+            ret = -101;
+        else if (!me->_wokeRadioOff)
+            ret = me->radioUp();
+    } else {
         rtw89_glue_down();
+    }
     IOLockUnlock(me->_commandLock);
     LOG("interface %s: %d", on ? "enabled" : "disabled", ret);
     return ret;
@@ -1069,7 +1075,17 @@ bool RTLAirLink::backVifEvent(void *ctx, void *vif, uint32_t role, uint32_t even
 
 void RTLAirLink::backPower(void *ctx, bool on)
 {
-    /* sleep and wake: not handled yet */
+    RTLAirLink *me = static_cast<RTLAirLink *>(ctx);
+
+    /*
+     * IOKit powers IOPCIDevice and RTLAirLinkFront back on before broadcasting
+     * kIOMessageSystemHasPoweredOn, and IOEthernetInterface immediately calls
+     * RTLAirLinkFront::enable() in controllerDidChangePowerState(). Waking the
+     * radio here (once IOPCIDevice is back in D0) ensures enable() succeeds
+     * and IFF_RUNNING is restored instead of failing with -101 while _asleep.
+     */
+    if (on && me)
+        me->wakeRadio();
 }
 
 uint32_t RTLAirLink::backOutput(void *ctx, mbuf_t m)
@@ -1749,13 +1765,17 @@ int RTLAirLink::nativeRequest(bool isSet, int number, void *data)
 
         /* RTLAirLink: while an AWDL peer is configured, scans are thinned
          * like connected ones, so the radio keeps to the peer's windows.
-         * While AWDL data is actively flowing, defer directed scans too so
-         * background reconnect probes cannot yank the radio off ch 149. */
+         * While AWDL data is actively flowing, defer background and multi-
+         * channel reconnect probes so they cannot yank the radio off ch 149,
+         * but allow an explicit single-channel named probe (e.g. Personal
+         * Hotspot join) when already connected to a router or probing ch 149. */
         bool awdlBusy=false;
         const bool awdlProtected=rtw89_glue_awdl_scan_protect(&awdlBusy);
         setProperty("OwlyNativeScanProtected",awdlProtected);
         setProperty("OwlyNativeScanBusy",awdlBusy);
-        if (awdlProtected && awdlBusy) {
+        const bool targetedHotspotProbe = wantSsidLen > 0 && nWantFreqs == 1 &&
+            (isConnected(link) || wantFreqs[0] == 5745);
+        if (awdlProtected && awdlBusy && !targetedHotspotProbe) {
             UInt32 result = 0;
             setProperty("OwlyNativeScansDeferred", ++_ns->awdlScansDeferred, 64);
             _ns->scanBootstrapTried = true;
@@ -2228,10 +2248,12 @@ int RTLAirLink::nativeRequest(bool isSet, int number, void *data)
             if (d->power_state[0] != APPLE80211_POWER_ON && d->power_state[0] != APPLE80211_POWER_OFF)
                 return kIOReturnUnsupported;
             IOLockLock(_commandLock);
-            if (d->power_state[0] == APPLE80211_POWER_ON)
+            if (d->power_state[0] == APPLE80211_POWER_ON) {
+                _wokeRadioOff = false;
                 ret = radioUp();
-            else
+            } else {
                 rtw89_glue_down();
+            }
             IOLockUnlock(_commandLock);
             LOG("Wi-Fi turned %s by macOS: %d", d->power_state[0] == APPLE80211_POWER_ON ? "on" : "off",
                 ret);

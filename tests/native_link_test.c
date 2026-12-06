@@ -274,14 +274,27 @@ static void control_reply_slot(void)
     CHECK(owly_link_unicast_reply_tx_ready(&link_state,remote,2006000));
     CHECK(!owly_link_unicast_reply_tx_ready(&link_state,remote,2000000+2*16384+15360));
     CHECK(!owly_link_unicast_reply_tx_ready(&link_state,remote,2000000+3*16384+6000));
-    /* In a '.' (0) slot, recent RX data on our channel permits immediate
-     * unicast replies/ACKs, while explicit other channels (ch 6) still gate. */
-    const uint64_t slot1=2000000+3*16384+6000;
+    /* In a '.' (0) slot, recent RX data strictly AFTER the slot started
+     * (>=4ms guard) permits immediate unicast replies/ACKs, while tail ACKs
+     * from the preceding open slot or end-of-slot exit guard stay closed. */
+    const uint64_t slot1_start=2000000+3*16384;
+    const uint64_t slot1=slot1_start+6000;
     p->channels[1]=0;
     CHECK(!owly_link_unicast_reply_tx_ready(&link_state,remote,slot1));
+    /* Tail ACK from slot 0 (1ms before slot 1) must NOT bleed open slot 1! */
+    p->last_data_rx_us=slot1_start-1000;
+    CHECK(!owly_link_unicast_reply_tx_ready(&link_state,remote,slot1));
+    /* Stray ACK 2ms into slot 1 (<4ms guard) must NOT bleed open slot 1! */
+    p->last_data_rx_us=slot1_start+2000;
+    CHECK(!owly_link_unicast_reply_tx_ready(&link_state,remote,slot1));
+    /* Active peer RX 5ms into slot 1 (>=4ms guard, within 4ms) opens unicast TX. */
     p->last_data_rx_us=slot1-1000;
     CHECK(owly_link_unicast_reply_tx_ready(&link_state,remote,slot1));
     CHECK(!owly_link_unicast_action_tx_ready(&link_state,remote,slot1));
+    /* Exit guard (last 3 TU of slot 1 before closed slot 2) closes cleanly. */
+    const uint64_t slot1_end=slot1_start+4*16384-2048;
+    p->last_data_rx_us=slot1_end-1000;
+    CHECK(!owly_link_unicast_reply_tx_ready(&link_state,remote,slot1_end));
     p->last_data_rx_us=slot1-OWLY_LINK_AW_US-1;
     CHECK(!owly_link_unicast_reply_tx_ready(&link_state,remote,slot1));
     p->channels[1]=6;p->last_data_rx_us=slot1-1000;

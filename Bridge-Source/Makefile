@@ -44,3 +44,15 @@ native-adapter-hosttest:
 	$(HOST_CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -pthread -Isrc tests/test_native_adapter.cpp -o build/test-native-adapter
 	ASAN_OPTIONS=detect_leaks=0 ./build/test-native-adapter
 
+.PHONY: bt5-patch-hosttest
+bt5-patch-hosttest:
+	mkdir -p build
+	$(HOST_CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc tests/test_bt5_patch.cpp -o build/test-bt5-patch
+	ASAN_OPTIONS=detect_leaks=0 ./build/test-bt5-patch
+
+.PHONY: p2p-dns-patch-hosttest
+p2p-dns-patch-hosttest:
+	mkdir -p build
+	$(HOST_CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc tests/test_p2p_dns_patch.cpp -o build/test-p2p-dns-patch
+	ASAN_OPTIONS=detect_leaks=0 ./build/test-p2p-dns-patch
+

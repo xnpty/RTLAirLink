@@ -67,7 +67,9 @@ def check_bridge(out):
     run([sys.executable, 'tools/verify_source.py'], out / 'bridge-source.log', BRIDGE_SOURCE)
     run([sys.executable, 'tools/audit_lifecycle.py'], out / 'bridge-lifecycle.log', BRIDGE_SOURCE)
     run(['make', 'hosttest-sanitize', 'bootstrap-hosttest', 'target-hosttest',
-         'entitlement-hosttest', 'native-adapter-hosttest'], out / 'bridge-host.log', BRIDGE_SOURCE)
+         'entitlement-hosttest', 'native-adapter-hosttest', 'bt5-patch-hosttest',
+         'p2p-dns-patch-hosttest'],
+        out / 'bridge-host.log', BRIDGE_SOURCE)
 
 
 def resolve_legacy(args, workspace):

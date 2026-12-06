@@ -16,10 +16,12 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
 #include <mach-o/loader.h>
+#include <mach/memory_object_types.h>
 #include <mach/task.h>
 #include <mach/vm_param.h>
 #include <kern/task.h>
 #include <sys/proc.h>
+#include <sys/vnode.h>
 #include "owly_event_core.h"
 #include "OwlyStatus.hpp"
 #include "OwlyRuntime.hpp"
@@ -30,6 +32,8 @@
 #include "OwlyNativeSessions.hpp"
 #include "OwlyNativeOpen.hpp"
 #include "OwlyNativeVTable.hpp"
+#include "OwlyBT5Patch.hpp"
+#include "OwlyP2PDNSPatch.hpp"
 
 extern bool ADDPR(startSuccess);
 
@@ -930,6 +934,53 @@ void loaded(void *, KernelPatcher &patcher, size_t id, mach_vm_address_t address
     updateReady();
 }
 
+using CsValidatePageFn = void (*)(vnode_t, memory_object_t, memory_object_offset_t,
+                                  const void *, int *, int *, int *);
+CsValidatePageFn origCsValidatePage = nullptr;
+bool bt5PatchEnabled = false;
+bool p2pDnsPatchEnabled = false;
+uint32_t bt5PatchMask = 0;
+uint32_t p2pDnsPatchMask = 0;
+
+void patchedCsValidatePage(vnode_t vp, memory_object_t pager,
+                           memory_object_offset_t pageOffset, const void *data,
+                           int *validatedP, int *taintedP, int *nxP)
+{
+    if (origCsValidatePage)
+        origCsValidatePage(vp, pager, pageOffset, data, validatedP, taintedP, nxP);
+    if (!vp || !data) return;
+    char path[256];
+    int len = static_cast<int>(sizeof(path));
+    if (vn_getpath(vp, path, &len) != 0) return;
+    if (bt5PatchEnabled && OwlyBT5Patch::isBluetoothdPath(path)) {
+        const uint32_t applied = OwlyBT5Patch::applyPagePatches(
+            static_cast<uint8_t *>(const_cast<void *>(data)), PAGE_SIZE);
+        if (applied) {
+            const uint32_t combined = __atomic_or_fetch(&bt5PatchMask, applied, __ATOMIC_ACQ_REL);
+            OwlyStatus::number("OwlyEB1BT5PatchMask", combined);
+        }
+    } else if (p2pDnsPatchEnabled && OwlyP2PDNSPatch::isWifip2pdPath(path)) {
+        const uint32_t applied = OwlyP2PDNSPatch::applyPagePatches(
+            static_cast<uint8_t *>(const_cast<void *>(data)), PAGE_SIZE);
+        if (applied) {
+            const uint32_t combined = __atomic_or_fetch(&p2pDnsPatchMask, applied, __ATOMIC_ACQ_REL);
+            OwlyStatus::number("OwlyEB1P2PDNSPatchMask", combined);
+        }
+    }
+}
+
+void bt5PatcherLoaded(void *, KernelPatcher &patcher)
+{
+    KernelPatcher::RouteRequest request("_cs_validate_page", patchedCsValidatePage, origCsValidatePage);
+    const bool ok = patcher.routeMultipleLong(KernelPatcher::KernelID, &request, 1) &&
+                    origCsValidatePage != nullptr;
+    OwlyStatus::flag("OwlyEB1BT5RouteInstalled", ok);
+    if (!ok) {
+        patcher.clearError();
+        IOLog("OwlyEB1: _cs_validate_page route failed; userspace page patches inactive\n");
+    }
+}
+
 void startPlugin()
 {
     OwlyStatus::flag("OwlyEB1PluginStartReached", true);
@@ -953,6 +1004,21 @@ void startPlugin()
         ? "callbacks-registered" : "callback-registration-refused");
     if (result != LiluAPI::Error::NoError)
         IOLog("OwlyEB1: Lilu registration failed code=%u; inactive\n", static_cast<unsigned>(result));
+
+    bt5PatchEnabled = !checkKernelArgument("-rtlaibt5off");
+    p2pDnsPatchEnabled = !checkKernelArgument("-rtlaip2pdnsoff");
+    OwlyStatus::flag("OwlyEB1BT5Enabled", bt5PatchEnabled);
+    OwlyStatus::flag("OwlyEB1P2PDNSEnabled", p2pDnsPatchEnabled);
+    if (!bt5PatchEnabled)
+        IOLog("OwlyEB1: -rtlaibt5off set, BT5 bluetoothd patch disabled\n");
+    if (!p2pDnsPatchEnabled)
+        IOLog("OwlyEB1: -rtlaip2pdnsoff set, wifip2pd D2D AAAA patch disabled\n");
+    if (bt5PatchEnabled || p2pDnsPatchEnabled) {
+        const auto bt5Res = lilu.onPatcherLoad(bt5PatcherLoaded);
+        OwlyStatus::number("OwlyEB1BT5RegisterResult", static_cast<uint64_t>(bt5Res));
+        if (bt5Res != LiluAPI::Error::NoError)
+            IOLog("OwlyEB1: _cs_validate_page patcher registration failed code=%u\n", static_cast<unsigned>(bt5Res));
+    }
 }
 const char *disableArguments[] = {"-owlyeb1off"};
 const char *debugArguments[] = {"-owlyeb1dbg"};

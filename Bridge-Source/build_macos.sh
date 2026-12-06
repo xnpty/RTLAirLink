@@ -71,6 +71,22 @@ build_main() (
     "$OUT_DIR/objects/native-adapter-check" > "$OUT_DIR/report/native-adapter-check.txt" 2>&1
     cat "$OUT_DIR/report/native-adapter-check.txt"
 
+    # Standard BT 5.0 bluetoothd page-patcher rules, masking and boundaries.
+    "$CLANGXX" -arch x86_64 -isysroot "$MACOS_SDK" \
+        -std=c++17 -O1 -g -Wall -Wextra -Werror \
+        -fsanitize=address,undefined -fno-omit-frame-pointer \
+        -Isrc tests/test_bt5_patch.cpp -o "$OUT_DIR/objects/bt5-patch-check"
+    "$OUT_DIR/objects/bt5-patch-check" > "$OUT_DIR/report/bt5-patch-check.txt" 2>&1
+    cat "$OUT_DIR/report/bt5-patch-check.txt"
+
+    # wifip2pd un-refcounted D2D AAAA removal guard rule, branch target and boundaries.
+    "$CLANGXX" -arch x86_64 -isysroot "$MACOS_SDK" \
+        -std=c++17 -O1 -g -Wall -Wextra -Werror \
+        -fsanitize=address,undefined -fno-omit-frame-pointer \
+        -Isrc tests/test_p2p_dns_patch.cpp -o "$OUT_DIR/objects/p2p-dns-patch-check"
+    "$OUT_DIR/objects/p2p-dns-patch-check" > "$OUT_DIR/report/p2p-dns-patch-check.txt" 2>&1
+    cat "$OUT_DIR/report/p2p-dns-patch-check.txt"
+
     COMMON=(-arch x86_64 -mmacosx-version-min=13.0 -isysroot "$MACOS_SDK"
         -nostdinc -isystem "$RESOURCE_DIR/include" -I "$MKSDK/Headers"
         -I "$KIT_DIR/vendor/Lilu" -I "$KIT_DIR/src"

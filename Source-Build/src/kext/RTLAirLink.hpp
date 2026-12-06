@@ -75,6 +75,16 @@ private:
     void publishScanResults();
     void publishLink();
     void teardown();
+    void drainDmaCache();
+
+    struct DmaCacheEntry {
+        DmaCacheEntry *next;
+        IOBufferMemoryDescriptor *desc;
+        void *virt;
+        uint64_t bus;
+        uint8_t bucket;
+    };
+    static constexpr unsigned int kDmaCacheBuckets = 2;
 
     /* rtw89_glue_platform callbacks; ctx is the RTLAirLink instance. */
     static uint32_t cfgRead(void *ctx, unsigned int offset, unsigned int width);
@@ -152,6 +162,7 @@ private:
                      uint8_t channel=0,int8_t rssi=0,uint64_t received_us=0);
 #endif
     static void backPower(void *ctx, bool on);
+    void ensurePciReady();
     /* The radio on, unless the machine is going down or asleep. */
     int radioUp() { return _halting ? -100 : _asleep ? -101 : rtw89_glue_up(); }
     static IOReturn powerEvent(void *target, void *refCon, UInt32 messageType,
@@ -161,10 +172,12 @@ private:
 
     IONotifier *_powerNotifier = nullptr;
     volatile bool _halting = false;
-    /* between kIOMessageSystemWillSleep and kIOMessageSystemHasPoweredOn */
+    /* between kIOMessageSystemWillSleep and device/system wake */
     volatile bool _asleep = false;
     /* the radio was up when the machine went to sleep */
     bool _upBeforeSleep = false;
+    /* woke from sleep with Wi-Fi intentionally off; do not power on in backEnable */
+    bool _wokeRadioOff = false;
 
     bool _native = false;
     /* Link changes and finished scans reach IO80211 from a thread of their
@@ -176,7 +189,7 @@ private:
     volatile SInt32 _nativeRunning = 0;
 #if defined(OWLY_ABI6_FRONT_BRIDGE) && OWLY_ABI6_FRONT_BRIDGE
     /* One lock protects admission and the _ns->front callback lifetime. */
-    IOLock *_owlyRxGateLock = nullptr;
+    IOSimpleLock *_owlyRxGateLock = nullptr;
     struct owly_abi6_rx_gate _owlyRxGate = {};
 #endif
     IOService *_front = nullptr;
@@ -202,6 +215,9 @@ private:
     volatile bool _dataReady = false;       /* frames may pass between driver and stack */
     volatile SInt32 _txBusy = 0;            /* threads inside outputPacket() */
     IOLock *_commandLock = nullptr;     /* serialises setProperties and teardown */
+    IOSimpleLock *_dmaCacheLock = nullptr;
+    DmaCacheEntry *_dmaCache[kDmaCacheBuckets] = {};
+    unsigned int _dmaCacheCount[kDmaCacheBuckets] = {};
     bool _pciOpen = false;
     bool _probed = false;
 };

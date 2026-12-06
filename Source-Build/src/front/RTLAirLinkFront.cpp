@@ -781,12 +781,22 @@ void RTLAirLinkFront::opSetLink(void *ctx, bool up, uint64_t bps, unsigned int r
     RTLAirLinkFront *self = static_cast<RTLAirLinkFront *>(ctx);
     IOCommandGate *gate = self->getCommandGate();
 
-    self->IO80211Controller::setLinkStatus(up ? (kIONetworkLinkValid | kIONetworkLinkActive) :
-                                                kIONetworkLinkValid,
-                                           self->_medium, bps, nullptr);
-    if (!self->_netif || !gate)
+    if (!self->_netif || !gate) {
+        self->IO80211Controller::setLinkStatus(up ? (kIONetworkLinkValid | kIONetworkLinkActive) :
+                                                    kIONetworkLinkValid,
+                                               self->_medium, bps, nullptr);
         return;
-    /* IO80211's own idea of the link, under its gate as AirportItlwm does */
+    }
+    /*
+     * IO80211Interface::inputEvent() suppresses kIONetworkEventTypeLinkUp and
+     * kIONetworkEventTypeLinkDown unless IO80211Interface::setLinkState() set
+     * its internal gate flag immediately before calling controller->setLinkStatus().
+     * Calling IO80211Controller::setLinkStatus() before setLinkState() updates
+     * _linkStatus while that gate is 0 (dropping KEV_DL_LINK_ON on S3 wake after
+     * disable() sets kIONetworkLinkNoNetworkChange) and causes setLinkState()'s
+     * own setLinkStatus() call to be deduplicated. Drive the link transition
+     * through setLinkState() first under the gate, then refresh link speed when up.
+     */
     gate->runAction([](OSObject *owner, void *linkUp, void *why, void *, void *) -> IOReturn {
         RTLAirLinkFront *me = static_cast<RTLAirLinkFront *>(owner);
 
@@ -798,6 +808,9 @@ void RTLAirLinkFront::opSetLink(void *ctx, bool up, uint64_t bps, unsigned int r
             me->_netif->setLinkQualityMetric(100);
         return kIOReturnSuccess;
     }, (void *)(uintptr_t)up, (void *)(uintptr_t)(up ? 0 : reason));
+    if (up && bps)
+        self->IO80211Controller::setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive,
+                                               self->_medium, bps, nullptr);
 }
 
 void RTLAirLinkFront::opSetAppleRsn(void *ctx, bool on)

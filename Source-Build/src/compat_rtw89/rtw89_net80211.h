@@ -219,6 +219,7 @@ struct rtw89_mlme_bss {
     u16 freq;                   /* MHz */
     u16 capability;
     u16 beacon_int;
+    bool apple_hotspot;
     const u8 *ies;
     size_t ies_len;
 };
@@ -301,6 +302,8 @@ int rtw89_mlme_awdl_submit_action(struct ieee80211_vif *awdl_vif,
 
 /* The AP's beacons while associated, FCS on; takes the skb. Any context. */
 void rtw89_mlme_rx_beacon(struct sk_buff *skb);
+/* Lightweight per-BSSID RX trace during 4-way handshake (no-op otherwise). Any context. */
+void rtw89_mlme_note_rx_frame(const u8 *frame, size_t len, u32 rx_flags, u16 freq);
 /* The driver reports missed beacons / is done with a frame. Any context. */
 void rtw89_mlme_beacon_loss(void);
 void rtw89_mlme_tx_status(const struct sk_buff *skb);

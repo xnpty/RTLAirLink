@@ -1,6 +1,6 @@
-# Dependencies
+# Bundled Support Kexts & Tools
 
-Starting with **v0.4.0** (and continued in **v1.0.0**), `RTLAirLink-v1.0.0-x86_64.zip` bundles all required Tahoe-verified kexts and `ocvalidate` directly so installation works in one step and completely offline:
+`RTLAirLink-v1.0.0-x86_64.zip` is a self-contained, standalone release package that bundles all Tahoe-verified macOS compatibility kexts and `ocvalidate` directly so installation works in one step and completely offline:
 
 - `Kexts/Lilu.kext` (1.7.3, Acidanthera)
 - `Kexts/IOSkywalkFamily.kext` (1.0 / v1.2.0, OCLP legacy Wi-Fi stack)
@@ -12,4 +12,4 @@ Starting with **v0.4.0** (and continued in **v1.0.0**), `RTLAirLink-v1.0.0-x86_6
 
 The installer verifies every bundled kext against `RELEASE_MANIFEST.json` before copying it to your EFI and backs up any replaced kexts under `~/Downloads/RTLAirLink-Backups/`.
 
-When building from source without `--bundle-kexts-dir`, `build.py` and `tools/download_dependencies.py` continue to reference the pinned upstream archives in [DEPENDENCIES.json](../DEPENDENCIES.json). [Third-party credits](../CREDITS.md) · [Licenses](../LICENSES/)
+When building from source without `--bundle-kexts-dir`, `build.py` and `tools/download_dependencies.py` fetch the pinned archives declared in [DEPENDENCIES.json](../DEPENDENCIES.json). [Open-source references](../CREDITS.md) · [Licenses](../LICENSES/)
