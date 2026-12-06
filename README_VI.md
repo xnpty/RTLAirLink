@@ -1,12 +1,12 @@
 # RTLAirLink
 
-**Trải nghiệm Wi-Fi 6/6E/7 (`rtw89`) & Apple Continuity hoàn chỉnh như một chiếc Mac thật cho card Realtek PCIe trên macOS Tahoe (`x86_64`).**
+**Bộ driver Wi-Fi & Apple Continuity native cho card Realtek PCIe (`rtw89`) trên macOS Tahoe (`x86_64`).**
 
-**RTLAirLink** là bộ driver không dây trọn gói, tự chủ hoàn chỉnh (`RTLAirLink.kext`, `RTLAirBridge.kext`, `rtlairlinkctl` và `rtlairlink-rtgd`) — cài đặt trực tiếp và chạy ngay mà không cần cài thêm driver Wi-Fi nào khác. Được phát triển tiếp từ nền tảng mã nguồn mở Realtek `rtw89` và mở rộng toàn diện với AWDL radio native, đường truyền 802.11ax HE-SU, ghép khung phần cứng A-MPDU / A-MSDU, Mesh Roaming 802.11k/v/r, quản lý nguồn S3 Sleep/Wake, Instant Hotspot 5 GHz WPA3 và cầu nối Bluetooth 5.0 Continuity HCI — mang trọn vẹn hệ sinh thái Apple lên Hackintosh Intel & AMD:
+**RTLAirLink** là bộ driver không dây trọn gói, tự chủ hoàn chỉnh (`RTLAirLink.kext`, `RTLAirBridge.kext`, `rtlairlinkctl` và `rtlairlink-rtgd`) — cài đặt trực tiếp và chạy ngay mà không cần cài thêm driver Wi-Fi nào khác. Được phát triển tiếp từ nền tảng mã nguồn mở Realtek `rtw89` và mở rộng toàn diện với AWDL radio native, đường truyền 802.11ax HE-SU, ghép khung phần cứng A-MPDU / A-MSDU, Mesh Roaming 802.11k/v/r, quản lý nguồn S3 Sleep/Wake, Instant Hotspot 5 GHz WPA3 và cầu nối Bluetooth 5.0 Continuity HCI — mang Wi-Fi native và Apple Continuity lên Hackintosh Intel & AMD:
 
-- **Wi-Fi native hoàn chỉnh:** Đầy đủ Wi-Fi cá nhân (**Open / WPA2 / WPA3 SAE + PMF**), **Wi-Fi doanh nghiệp (`802.1X` / `WPA2-Enterprise` / PEAP / EAP-TLS / EAP-TTLS / eduroam)**, Mesh Roaming `802.11k/v/r`, Dịch vụ Định vị và **S3 Sleep/Wake** hoạt động ổn định.
-- **Trọn bộ Apple Continuity:** **AirDrop native trên 65 MB/s** (2 chiều, có router và không router, `0` PTO / `0` DELBA), **Instant Hotspot 5 GHz WPA3** (nối trực tiếp kể cả khi không mở Cài đặt trên iPhone), **Handoff**, **Universal Clipboard**, **Continuity Camera**, **Sidecar**, **Auto Unlock** và **iPhone Mirroring 60 fps**.
-- **Hỗ trợ đa dòng card Realtek `rtw89`:** Đã kiểm chứng toàn diện trên phần cứng thật **RTL8852BE**, đồng thời nhúng sẵn driver & firmware cho cả dòng Realtek PCIe Wi-Fi 6 / 6E / 7 (`RTL8852BTE`, `RTL8852CE`, `RTL8851BE`, `RTL8852AE`, `RTL8922AE`, `RTL8922DE` — hoan nghênh cộng đồng cùng kiểm thử thực tế).
+- **Wi-Fi native macOS:** Đầy đủ Wi-Fi cá nhân (**Open / WPA2 / WPA3 SAE + PMF**), **Wi-Fi doanh nghiệp (`802.1X` / `WPA2-Enterprise` / PEAP / EAP-TLS / EAP-TTLS / eduroam)**, Mesh Roaming `802.11k/v/r`, Dịch vụ Định vị và **S3 Sleep/Wake** hoạt động ổn định.
+- **Apple Continuity:** **AirDrop 802.11ax native** (đo thực tế tới `65.4 MB/s` trên RTL8852BE, 2 chiều, có router và không router, `0` PTO / `0` DELBA), **Instant Hotspot 5 GHz WPA3** (nối trực tiếp kể cả khi không mở Cài đặt trên iPhone), **Handoff**, **Universal Clipboard**, **Continuity Camera**, **Sidecar**, **Auto Unlock** và **iPhone Mirroring 60 fps**.
+- **Tình trạng hỗ trợ phần cứng:** **RTL8852BE** (Wi-Fi 6) đã được kiểm thử và xác minh đầy đủ trên phần cứng thật. Driver và firmware cho các mẫu Realtek PCIe `rtw89` khác (`RTL8852BTE`, `RTL8852CE`, `RTL8851BE`, `RTL8852AE`, `RTL8922AE`, `RTL8922DE`) đã được đóng gói sẵn nhưng **chưa kiểm thử thực tế** — hoan nghênh cộng đồng gửi kết quả test.
 
 **Nghiên cứu, thiết kế và triển khai bởi Anh Tài (`xnpty`) — RTLAirLink / Owly.**
 
@@ -84,7 +84,7 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-
 
 ## Danh sách card Realtek PCIe hỗ trợ
 
-RTLAirLink **không phụ thuộc riêng vào RTL8852BE** — bộ kext đã nhúng sẵn driver `rtw89` và firmware cho toàn bộ dòng card Realtek PCIe Wi-Fi 6 / 6E / 7 dưới đây. Trong đó **RTL8852BE** đã được kiểm chứng đầy đủ trên phần cứng thật; **các dòng card khác cần được cộng đồng kiểm thử thực tế**.
+Hiện **RTL8852BE** (Wi-Fi 6) là mẫu duy nhất đã được kiểm thử và xác minh đầy đủ trên máy thật. Driver và firmware cho các mẫu Realtek PCIe `rtw89` khác dưới đây đã được nhúng sẵn, nhưng **chưa được kiểm thử trên phần cứng thật** và cần cộng đồng xác minh thêm.
 
 | Mẫu card | PCI ID (`10ec:xxxx`) | Chuẩn Wi-Fi | Wi-Fi (`en1`) | AirDrop / AWDL (`awdl0`) |
 | --- | --- | --- | --- | --- |

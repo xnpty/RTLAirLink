@@ -1,12 +1,12 @@
 # RTLAirLink
 
-**The complete macOS Wi-Fi 6/6E/7 (`rtw89`) & Apple Continuity experience for Realtek PCIe cards on macOS Tahoe (`x86_64`) — engineered to feel just like a real Mac.**
+**Native macOS Wi-Fi & Apple Continuity driver suite for Realtek PCIe (`rtw89`) cards on macOS Tahoe (`x86_64`).**
 
-**RTLAirLink** is an all-in-one, self-contained wireless suite (`RTLAirLink.kext`, `RTLAirBridge.kext`, `rtlairlinkctl`, and `rtlairlink-rtgd`) — install it directly with no separate Wi-Fi driver required. Building on open-source Realtek `rtw89` foundations and expanded with our native macOS AWDL radio, 802.11ax HE-SU data path, hardware A-MPDU / A-MSDU aggregation, 802.11k/v/r Mesh roaming, S3 Sleep/Wake power management, 5 GHz WPA3 Instant Hotspot, and Bluetooth 5.0 Continuity HCI bridge, it brings the full native Apple wireless ecosystem to Intel & AMD Hackintosh systems:
+**RTLAirLink** is an all-in-one, self-contained wireless suite (`RTLAirLink.kext`, `RTLAirBridge.kext`, `rtlairlinkctl`, and `rtlairlink-rtgd`) — install it directly with no separate Wi-Fi driver required. Building on open-source Realtek `rtw89` foundations and expanded with our native macOS AWDL radio, 802.11ax HE-SU data path, hardware A-MPDU / A-MSDU aggregation, 802.11k/v/r Mesh roaming, S3 Sleep/Wake power management, 5 GHz WPA3 Instant Hotspot, and Bluetooth 5.0 Continuity HCI bridge, it brings native macOS Wi-Fi and Apple Continuity to Intel & AMD Hackintosh systems:
 
-- **Native macOS Wi-Fi:** Personal (**Open / WPA2 / WPA3 SAE + PMF**), **full Enterprise Wi-Fi (`802.1X` / `WPA2-Enterprise` / PEAP / EAP-TLS / EAP-TTLS / eduroam)**, 802.11k/v/r Mesh Roaming, Location Services, and clean **S3 Sleep/Wake**.
-- **Full Apple Continuity:** **65+ MB/s native AirDrop** (two-way, router & routerless, `0` PTO / `0` DELBA), **5 GHz WPA3 Instant Hotspot** (even outside iPhone Settings), **Handoff**, **Universal Clipboard**, **Continuity Camera**, **Sidecar**, **Auto Unlock**, and **60 fps iPhone Mirroring**.
-- **Multi-card Realtek `rtw89` family:** Fully verified end-to-end on **RTL8852BE**, with drivers & firmware bundled for the entire Realtek PCIe Wi-Fi 6 / 6E / 7 lineup (`RTL8852BTE`, `RTL8852CE`, `RTL8851BE`, `RTL8852AE`, `RTL8922AE`, `RTL8922DE` — community hardware testing welcome).
+- **Native macOS Wi-Fi:** Personal (**Open / WPA2 / WPA3 SAE + PMF**), **Enterprise Wi-Fi (`802.1X` / `WPA2-Enterprise` / PEAP / EAP-TLS / EAP-TTLS / eduroam)**, 802.11k/v/r Mesh Roaming, Location Services, and working **S3 Sleep/Wake**.
+- **Apple Continuity:** **Native 802.11ax AirDrop** (measured up to `65.4 MB/s` e2e on RTL8852BE, two-way, router & routerless, `0` PTO / `0` DELBA), **5 GHz WPA3 Instant Hotspot** (even outside iPhone Settings), **Handoff**, **Universal Clipboard**, **Continuity Camera**, **Sidecar**, **Auto Unlock**, and **60 fps iPhone Mirroring**.
+- **Hardware status:** **RTL8852BE** (Wi-Fi 6) is tested and verified on real hardware. Drivers and firmware for other Realtek PCIe `rtw89` cards (`RTL8852BTE`, `RTL8852CE`, `RTL8851BE`, `RTL8852AE`, `RTL8922AE`, `RTL8922DE`) are included but **untested on real hardware** — community testing and logs are welcome.
 
 **Research, architecture, and implementation by Anh Tài (`xnpty`) — RTLAirLink / Owly.**
 
@@ -84,7 +84,7 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-
 
 ## Supported Realtek PCIe Cards
 
-RTLAirLink is **not exclusive to RTL8852BE** — it bundles `rtw89` hardware drivers and firmware for the full Realtek PCIe Wi-Fi 6 / 6E / 7 lineup below. **RTL8852BE** is fully tested and verified on real hardware; **all other cards require real-hardware testing** from the community.
+**RTL8852BE** (Wi-Fi 6) is the only card tested and verified on real hardware so far. Drivers and firmware for the other Realtek PCIe `rtw89` cards below are bundled, but remain **untested on real hardware** and need community verification.
 
 | Card Model | PCI IDs (`10ec:xxxx`) | Wi-Fi Standard | Wi-Fi (`en1`) | AirDrop / AWDL (`awdl0`) |
 | --- | --- | --- | --- | --- |

@@ -49,9 +49,9 @@ Research, architecture, and implementation by Anh Tài (`xnpty`) in RTLAirLink /
 
 ## Supported Realtek PCIe Cards
 
-RTLAirLink is **not limited to RTL8852BE** — drivers and firmware are bundled for the full `rtw89` family:
+**RTL8852BE** (Wi-Fi 6) is tested and verified on real hardware; drivers and firmware for other `rtw89` cards are bundled but remain untested:
 
-- **RTL8852BE** (`10ec:b852`, `10ec:b85b`): **Tested & Verified** end-to-end on macOS Tahoe 26.7.1 (`25G241`) — Wi-Fi 6, HE-SU AirDrop, 5 GHz WPA3 Instant Hotspot, S3 Sleep/Wake, and full Apple Continuity.
-- **RTL8852BTE** (`10ec:b520`), **RTL8852CE** (`10ec:c852`), **RTL8851BE** (`10ec:b851`), **RTL8852AE** (`10ec:8852`, `10ec:a85a`), **RTL8922AE** (`10ec:8922`, `10ec:892b`), **RTL8922DE** (`10ec:892d`, `10ec:882d`, `10ec:895d`): **Driver & firmware bundled — real-hardware community testing needed** (AWDL requires dual hardware channel contexts and is pending real-hardware verification on other dual-`chanctx` cards).
+- **RTL8852BE** (`10ec:b852`, `10ec:b85b`): **Tested & Verified** end-to-end on macOS Tahoe 26.7.1 (`25G241`) — Wi-Fi 6, HE-SU AirDrop, 5 GHz WPA3 Instant Hotspot, S3 Sleep/Wake, and Apple Continuity.
+- **RTL8852BTE** (`10ec:b520`), **RTL8852CE** (`10ec:c852`), **RTL8851BE** (`10ec:b851`), **RTL8852AE** (`10ec:8852`, `10ec:a85a`), **RTL8922AE** (`10ec:8922`, `10ec:892b`), **RTL8922DE** (`10ec:892d`, `10ec:882d`, `10ec:895d`): **Driver & firmware bundled — untested on real hardware** (AWDL requires dual hardware channel contexts and is pending real-hardware verification on other dual-`chanctx` cards).
 
 [Verification details](STATUS.md) · [Installation guide](INSTALL.md) · [Hướng dẫn tiếng Việt](../README_VI.md)
