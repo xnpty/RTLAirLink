@@ -2,13 +2,13 @@
 
 **Standalone native Wi-Fi (`rtw89`) & complete Apple Continuity driver suite for Realtek PCIe Wi-Fi on macOS Tahoe (`x86_64`).**
 
-Research, architecture, and implementation by Anh Tài (`xnpty`) in RTLAirLink / Owly — completely independent and standalone, not an auxiliary kext to any other driver. [Credits and open-source references](../CREDITS.md)
+Research, architecture, and implementation by Anh Tài (`xnpty`) in RTLAirLink / Owly — an all-in-one, self-contained macOS Wi-Fi & Continuity driver suite with no separate Wi-Fi driver required. [Credits and open-source provenance](../CREDITS.md)
 
 ## Live Hardware Demo (v1.0.0)
 
-[![Watch RTLAirLink v1.0.0 Live Hardware Demo](https://raw.githubusercontent.com/xnpty/RTLAirLink/main/docs/media/demo-v1.0.0-preview.jpg)](https://github.com/xnpty/RTLAirLink/blob/main/docs/media/demo-v1.0.0.mp4)
+[![RTLAirLink v1.0.0 Live Hardware Demo](https://raw.githubusercontent.com/xnpty/RTLAirLink/main/docs/media/demo-v1.0.0.gif)](https://raw.githubusercontent.com/xnpty/RTLAirLink/main/docs/media/demo-v1.0.0.mp4)
 
-*Live capture on macOS Tahoe 26.7.1 (`25G241`) + Realtek RTL8852BE: System Information (`RTLAirLink 1.0.0`, `802.11 a/b/g/n/ac/ax`, `Wake On Wireless`, `AirDrop`, `Auto Unlock`), 269 MB AirDrop, 5 GHz WPA3 Personal Hotspot, and Continuity Camera.* — [Watch demo video (720p H.264 MP4, 4.9 MB)](https://github.com/xnpty/RTLAirLink/blob/main/docs/media/demo-v1.0.0.mp4)
+*Unedited 30-second live capture on macOS Tahoe 26.7.1 (`25G241`) + Realtek RTL8852BE: System Information (`RTLAirLink 1.0.0`, `802.11 a/b/g/n/ac/ax`, `Wake On Wireless`, `AirDrop`, `Auto Unlock`), 269 MB AirDrop, 5 GHz WPA3 Personal Hotspot, and Continuity Camera.* — [Download / watch 720p 30 fps MP4 (H.264, 2.0 MB)](https://raw.githubusercontent.com/xnpty/RTLAirLink/main/docs/media/demo-v1.0.0.mp4)
 
 ## What's New in v1.0.0
 

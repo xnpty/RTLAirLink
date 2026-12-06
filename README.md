@@ -1,10 +1,12 @@
 # RTLAirLink
 
-**Standalone native Wi-Fi 6/6E/7 (`rtw89`, Personal & Enterprise 802.1X) & full Apple Continuity driver suite for Realtek PCIe Wi-Fi on macOS Tahoe (`x86_64`) — delivering the complete real-Mac wireless experience: 65+ MB/s native 802.11ax AirDrop, 5 GHz WPA3 Instant Hotspot, S3 Sleep/Wake, Mesh Roaming, and every Apple Continuity feature out of the box.**
+**The complete macOS Wi-Fi 6/6E/7 (`rtw89`) & Apple Continuity experience for Realtek PCIe cards on macOS Tahoe (`x86_64`) — engineered to feel just like a real Mac.**
 
-**RTLAirLink is a completely independent, standalone macOS driver suite** (`RTLAirLink.kext` + `RTLAirBridge.kext` + `rtlairlinkctl` + `rtlairlink-rtgd`) — **not** an auxiliary, companion, or add-on kext to any other macOS Wi-Fi driver. Built from the ground up with our own native macOS AWDL radio, 802.11ax HE-SU data path, hardware A-MPDU / A-MSDU aggregation, 802.11k/v/r Mesh roaming, S3 power management, Bluetooth 5.0 Continuity HCI bridge, and peer-sync engine, it brings **every native Apple wireless feature** (**Wi-Fi 6, AirDrop, Instant Hotspot, Handoff, Universal Clipboard, Continuity Camera, Sidecar, Auto Unlock, Location Services, and 60 fps iPhone Mirroring**) to Realtek PCIe Wi-Fi cards on Intel & AMD Hackintosh systems.
+**RTLAirLink** is an all-in-one, self-contained wireless suite (`RTLAirLink.kext`, `RTLAirBridge.kext`, `rtlairlinkctl`, and `rtlairlink-rtgd`) — install it directly with no separate Wi-Fi driver required. Building on open-source Realtek `rtw89` foundations and expanded with our native macOS AWDL radio, 802.11ax HE-SU data path, hardware A-MPDU / A-MSDU aggregation, 802.11k/v/r Mesh roaming, S3 Sleep/Wake power management, 5 GHz WPA3 Instant Hotspot, and Bluetooth 5.0 Continuity HCI bridge, it brings the full native Apple wireless ecosystem to Intel & AMD Hackintosh systems:
 
-While **RTL8852BE** is fully verified end-to-end on real hardware, RTLAirLink is **not limited to RTL8852BE**: it ships drivers and firmware for the entire Realtek PCIe `rtw89` family (`RTL8852BE`, `RTL8852BTE`, `RTL8852CE`, `RTL8851BE`, `RTL8852AE`, `RTL8922AE`, `RTL8922DE`). Other models still need real-hardware community testing.
+- **Native macOS Wi-Fi:** Personal (**Open / WPA2 / WPA3 SAE + PMF**), **full Enterprise Wi-Fi (`802.1X` / `WPA2-Enterprise` / PEAP / EAP-TLS / EAP-TTLS / eduroam)**, 802.11k/v/r Mesh Roaming, Location Services, and clean **S3 Sleep/Wake**.
+- **Full Apple Continuity:** **65+ MB/s native AirDrop** (two-way, router & routerless, `0` PTO / `0` DELBA), **5 GHz WPA3 Instant Hotspot** (even outside iPhone Settings), **Handoff**, **Universal Clipboard**, **Continuity Camera**, **Sidecar**, **Auto Unlock**, and **60 fps iPhone Mirroring**.
+- **Multi-card Realtek `rtw89` family:** Fully verified end-to-end on **RTL8852BE**, with drivers & firmware bundled for the entire Realtek PCIe Wi-Fi 6 / 6E / 7 lineup (`RTL8852BTE`, `RTL8852CE`, `RTL8851BE`, `RTL8852AE`, `RTL8922AE`, `RTL8922DE` — community hardware testing welcome).
 
 **Research, architecture, and implementation by Anh Tài (`xnpty`) — RTLAirLink / Owly.**
 
@@ -14,11 +16,11 @@ While **RTL8852BE** is fully verified end-to-end on real hardware, RTLAirLink is
 
 ## Live Hardware Proof Demo (v1.0.0)
 
-Click the preview below to watch the unedited 30-second live recording on **macOS Tahoe 26.7.1 (`25G241`) + Realtek RTL8852BE (`RTLAirLink 1.0.0`)** demonstrating **System Information (`802.11 a/b/g/n/ac/ax`, `Wake On Wireless`, `AirDrop`, `Auto Unlock`)**, **269 MB AirDrop**, **5 GHz WPA3 Personal Hotspot**, and **Continuity Camera** in Apple Notes:
+Unedited 30-second live capture on **macOS Tahoe 26.7.1 (`25G241`) + Realtek RTL8852BE (`RTLAirLink 1.0.0`)** — showing **System Information (`802.11 a/b/g/n/ac/ax`, `Wake On Wireless`, `AirDrop`, `Auto Unlock`)**, **269 MB AirDrop**, **5 GHz WPA3 Personal Hotspot**, and **Continuity Camera** in Apple Notes:
 
-[![Watch RTLAirLink v1.0.0 Live Hardware Demo](docs/media/demo-v1.0.0-preview.jpg)](https://github.com/xnpty/RTLAirLink/blob/main/docs/media/demo-v1.0.0.mp4)
+[![RTLAirLink v1.0.0 Live Hardware Demo](docs/media/demo-v1.0.0.gif)](https://raw.githubusercontent.com/xnpty/RTLAirLink/main/docs/media/demo-v1.0.0.mp4)
 
-[Watch on GitHub](docs/media/demo-v1.0.0.mp4) · [Direct MP4 stream (720p H.264, 4.9 MB)](https://raw.githubusercontent.com/xnpty/RTLAirLink/main/docs/media/demo-v1.0.0.mp4)
+[Download / watch crisp 720p 30 fps MP4 (H.264, 2.0 MB)](https://raw.githubusercontent.com/xnpty/RTLAirLink/main/docs/media/demo-v1.0.0.mp4)
 
 ---
 
@@ -122,4 +124,14 @@ cd RTLAirLink
 bash build.sh
 ~~~
 
-[Build details](docs/BUILD.md) · [License (GPLv2)](LICENSE) · [Credits & open-source references](CREDITS.md) · [LICENSES/](LICENSES/)
+## License & Strict Copyleft Terms (`GPL-2.0-only`)
+
+Copyright © 2026 **Anh Tài (`xnpty`) — RTLAirLink / Owly**.
+
+RTLAirLink is distributed under the **GNU General Public License v2.0 only (`GPL-2.0-only`)** — the strictest strong-copyleft license legally compatible with Linux kernel `mac80211` / `cfg80211` / `rtw89` components:
+
+- **Mandatory full source disclosure:** Any redistribution, fork, repackaging, pre-built EFI bundle, or derivative work (free or commercial) **must** publish the complete corresponding source code under `GPL-2.0-only`.
+- **Mandatory attribution & modification notice:** All original copyright notices, [LICENSE](LICENSE), [CREDITS.md](CREDITS.md), and modification records ([MODIFICATIONS.md](MODIFICATIONS.md)) **must** be preserved intact, and every change must be clearly marked.
+- **No closed-source derivatives:** Binary-only distribution without corresponding source code or removal of author attribution violates `GPL-2.0-only` and automatically terminates all redistribution rights under GPLv2 Section 4.
+
+[Build details](docs/BUILD.md) · [License (`GPL-2.0-only`)](LICENSE) · [Credits & open-source provenance](CREDITS.md) · [LICENSES/](LICENSES/)

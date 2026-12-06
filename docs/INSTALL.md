@@ -1,6 +1,6 @@
 # Install RTLAirLink 1.0.0
 
-**RTLAirLink** is a completely standalone macOS Wi-Fi & Apple Continuity driver suite for Realtek PCIe (`rtw89`) cards on x86_64 macOS Tahoe 26 with OpenCore — it does **not** require or sit on top of any other Realtek Wi-Fi driver.
+**RTLAirLink** is an all-in-one, self-contained macOS Wi-Fi & Apple Continuity driver suite for Realtek PCIe (`rtw89`) cards on x86_64 macOS Tahoe 26 with OpenCore — ready to install on its own with no separate Wi-Fi driver required.
 
 Full real-hardware verification was completed on **Realtek RTL8852BE** (`macOS Tahoe 26.7.1 / 25G241`, `OpenCore 1.0.9`) including Wi-Fi 6 (Personal WPA2/WPA3 & full Enterprise 802.1X Wi-Fi), 65+ MB/s AirDrop, 5 GHz WPA3 Instant Hotspot, S3 Sleep/Wake, and full Apple Continuity. Drivers and firmware for other Realtek PCIe `rtw89` cards listed in the README (`RTL8852BTE`, `RTL8852CE`, `RTL8851BE`, `RTL8852AE`, `RTL8922AE`, `RTL8922DE`) are bundled as well, though they still require real-hardware testing.
 
