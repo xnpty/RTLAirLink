@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Install or uninstall rtlairlink-rtgd (automatic RTG daemon for smooth iPhone Mirroring).
 set -euo pipefail
 

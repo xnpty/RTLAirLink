@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Added 2026-11-15 for standalone RTLAirLink source builds.
 """Check the build platform and explicit SDK without requiring loaded Owly kexts."""
 import argparse

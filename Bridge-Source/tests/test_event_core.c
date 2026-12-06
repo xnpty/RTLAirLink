@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 #include "owly_event_core.h"
 #include <assert.h>
 #include <pthread.h>

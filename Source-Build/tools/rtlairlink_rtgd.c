@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 /*
  * rtlairlink-rtgd: automatic AWDL Real-Time Group (RTG) daemon for RTLAirLink.
  *

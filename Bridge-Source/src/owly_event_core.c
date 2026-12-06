@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 #include "owly_event_core.h"
 
 static void zero_bytes(void *dst, size_t n)

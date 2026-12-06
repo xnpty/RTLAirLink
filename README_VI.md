@@ -124,14 +124,19 @@ cd RTLAirLink
 bash build.sh
 ~~~
 
-## Giấy phép & Điều khoản Copyleft nghiêm ngặt (`GPL-2.0-only`)
+## Giấy phép & Điều khoản Copyleft nghiêm ngặt (`AGPL-3.0-only` & `GPL-2.0-only`)
 
 Bản quyền © 2026 **Anh Tài (`xnpty`) — RTLAirLink / Owly**.
 
-RTLAirLink được phát hành theo giấy phép **GNU General Public License v2.0 only (`GPL-2.0-only`)** — mức copyleft chặt chẽ nhất tương thích hợp pháp với nhân Linux `mac80211` / `cfg80211` / `rtw89`:
+Mỗi thành phần của RTLAirLink được bảo vệ bằng **mức giấy phép copyleft cao nhất hợp lệ về mặt pháp lý**:
 
-- **Bắt buộc công khai toàn bộ mã nguồn:** Mọi hành vi phân phối lại, fork, đóng gói lại, tích hợp vào bộ EFI dựng sẵn hoặc sản phẩm phái sinh (miễn phí hay thương mại) **bắt buộc** phải công khai đầy đủ mã nguồn tương ứng theo `GPL-2.0-only`.
-- **Bắt buộc giữ nguyên ghi công & lịch sử chỉnh sửa:** Phải giữ nguyên vẹn thông báo bản quyền gốc, [LICENSE](LICENSE), [CREDITS.md](CREDITS.md) và ghi rõ mọi sửa đổi ([MODIFICATIONS.md](MODIFICATIONS.md)).
-- **Nghiêm cấm đóng mã nguồn hoặc xóa tên tác giả:** Phân phối bản binary không kèm mã nguồn đầy đủ hoặc gỡ bỏ ghi công tác giả là vi phạm `GPL-2.0-only` và tự động chấm dứt quyền sử dụng/phân phối theo Điều 4 GPLv2.
+| Thành phần | Giấy phép | Toàn văn |
+| --- | --- | --- |
+| **`RTLAirBridge.kext` (`Bridge-Source/`), `rtlairlink-rtgd`, bộ cài đặt & công cụ đóng gói (`tools/`, `build.py`, `build.sh`, `Install-RTLAirLink.command`)** | **`AGPL-3.0-only`** *(GNU Affero GPL v3.0 — mức copyleft mạnh nhất, chống Tivoization, bảo vệ bằng sáng chế & copyleft mạng)* | [LICENSES/AGPL-3.0.txt](LICENSES/AGPL-3.0.txt) · [Bridge-Source/LICENSE](Bridge-Source/LICENSE) |
+| **`RTLAirLink.kext` (+ `RTLAirLinkFront.kext`) & `rtlairlinkctl` (`Source-Build/`)** | **`GPL-2.0-only`** *(mức copyleft cao nhất tương thích hợp pháp với nhân Linux `mac80211`/`cfg80211`/`rtw89`)* | [LICENSE](LICENSE) |
 
-[Hướng dẫn build](docs/BUILD.md) · [Giấy phép (`GPL-2.0-only`)](LICENSE) · [Ghi công & nguồn gốc mã nguồn mở](CREDITS.md) · [LICENSES/](LICENSES/)
+- **Bắt buộc công khai toàn bộ mã nguồn:** Mọi hành vi phân phối lại, fork, đóng gói lại, tích hợp vào bộ EFI dựng sẵn hoặc sản phẩm phái sinh (miễn phí hay thương mại) **bắt buộc** phải công khai đầy đủ mã nguồn tương ứng theo đúng giấy phép (`AGPL-3.0-only` / `GPL-2.0-only`).
+- **Bắt buộc giữ nguyên ghi công & lịch sử chỉnh sửa:** Phải giữ nguyên vẹn thông báo bản quyền gốc, các tệp giấy phép, [CREDITS.md](CREDITS.md) và ghi rõ mọi sửa đổi ([MODIFICATIONS.md](MODIFICATIONS.md)).
+- **Nghiêm cấm đóng mã nguồn hoặc xóa tên tác giả:** Phân phối bản binary không kèm mã nguồn đầy đủ hoặc gỡ bỏ ghi công tác giả là vi phạm `AGPL-3.0-only` / `GPL-2.0-only` và tự động chấm dứt quyền phân phối.
+
+[Hướng dẫn build](docs/BUILD.md) · [Giấy phép Driver (`GPL-2.0-only`)](LICENSE) · [Giấy phép Bridge & Công cụ (`AGPL-3.0-only`)](LICENSES/AGPL-3.0.txt) · [Ghi công & nguồn gốc mã nguồn mở](CREDITS.md) · [LICENSES/](LICENSES/)

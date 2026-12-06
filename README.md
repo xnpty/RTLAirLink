@@ -124,14 +124,19 @@ cd RTLAirLink
 bash build.sh
 ~~~
 
-## License & Strict Copyleft Terms (`GPL-2.0-only`)
+## License & Strict Copyleft Terms (`AGPL-3.0-only` & `GPL-2.0-only`)
 
 Copyright © 2026 **Anh Tài (`xnpty`) — RTLAirLink / Owly**.
 
-RTLAirLink is distributed under the **GNU General Public License v2.0 only (`GPL-2.0-only`)** — the strictest strong-copyleft license legally compatible with Linux kernel `mac80211` / `cfg80211` / `rtw89` components:
+Each component of RTLAirLink is licensed under the **strongest copyleft license legally applicable**:
 
-- **Mandatory full source disclosure:** Any redistribution, fork, repackaging, pre-built EFI bundle, or derivative work (free or commercial) **must** publish the complete corresponding source code under `GPL-2.0-only`.
-- **Mandatory attribution & modification notice:** All original copyright notices, [LICENSE](LICENSE), [CREDITS.md](CREDITS.md), and modification records ([MODIFICATIONS.md](MODIFICATIONS.md)) **must** be preserved intact, and every change must be clearly marked.
-- **No closed-source derivatives:** Binary-only distribution without corresponding source code or removal of author attribution violates `GPL-2.0-only` and automatically terminates all redistribution rights under GPLv2 Section 4.
+| Component | License | Full Text |
+| --- | --- | --- |
+| **`RTLAirBridge.kext` (`Bridge-Source/`), `rtlairlink-rtgd`, installer & build tooling (`tools/`, `build.py`, `build.sh`, `Install-RTLAirLink.command`)** | **`AGPL-3.0-only`** *(GNU Affero General Public License v3.0 — strongest copyleft, anti-Tivoization, patent retaliation & network copyleft)* | [LICENSES/AGPL-3.0.txt](LICENSES/AGPL-3.0.txt) · [Bridge-Source/LICENSE](Bridge-Source/LICENSE) |
+| **`RTLAirLink.kext` (+ `RTLAirLinkFront.kext`) & `rtlairlinkctl` (`Source-Build/`)** | **`GPL-2.0-only`** *(strongest copyleft legally compatible with Linux `mac80211`/`cfg80211`/`rtw89` headers)* | [LICENSE](LICENSE) |
 
-[Build details](docs/BUILD.md) · [License (`GPL-2.0-only`)](LICENSE) · [Credits & open-source provenance](CREDITS.md) · [LICENSES/](LICENSES/)
+- **Mandatory full source disclosure:** Any redistribution, fork, repackaging, pre-built EFI bundle, or derivative work (free or commercial) **must** publish the complete corresponding source code under the respective license (`AGPL-3.0-only` / `GPL-2.0-only`).
+- **Mandatory attribution & modification notice:** All original copyright notices, license files, [CREDITS.md](CREDITS.md), and modification records ([MODIFICATIONS.md](MODIFICATIONS.md)) **must** be preserved intact, and every change must be clearly marked.
+- **No closed-source derivatives:** Binary-only distribution without corresponding source code or removal of author attribution violates `AGPL-3.0-only` / `GPL-2.0-only` and terminates all redistribution rights.
+
+[Build details](docs/BUILD.md) · [License (`GPL-2.0-only`)](LICENSE) · [Bridge & Tools License (`AGPL-3.0-only`)](LICENSES/AGPL-3.0.txt) · [Credits & open-source provenance](CREDITS.md) · [LICENSES/](LICENSES/)

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 #ifndef OWLY_NATIVE_VTABLE_HPP
 #define OWLY_NATIVE_VTABLE_HPP
 #include <stdint.h>

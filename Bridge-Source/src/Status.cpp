@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 #include "OwlyStatus.hpp"
 #include <IOKit/IORegistryEntry.h>
 #include <libkern/libkern.h>

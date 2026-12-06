@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Updated 2026-12-04 for RTLAirLink 1.0.0.
 """Build, verify and package RTLAirLink on macOS x86_64."""
 import argparse

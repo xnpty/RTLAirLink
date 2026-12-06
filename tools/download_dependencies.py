@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Updated 2026-11-21 for RTLAirLink 0.2.0.
 """Download and verify the dependency archives pinned by RTLAirLink."""
 import argparse

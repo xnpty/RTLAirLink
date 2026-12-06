@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Added 2026-11-21 for RTLAirLink 0.2.0.
 set -euo pipefail
 cd "$(dirname "$0")"

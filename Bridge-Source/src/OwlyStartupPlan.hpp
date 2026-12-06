@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 #ifndef OWLY_STARTUP_PLAN_HPP
 #define OWLY_STARTUP_PLAN_HPP
 #include <stdint.h>

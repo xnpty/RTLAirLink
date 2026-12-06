@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 /* RTLAirLink names and module metadata updated 2026-11-21. */
 /* EB1 kernel integration candidate. Native compile/runtime qualification pending.
  * Active by default (-owlyeb1off disables); needs the exact family UUID and both entry fingerprints.

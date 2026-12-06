@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 #ifndef OWLY_P2P_DNS_PATCH_HPP
 #define OWLY_P2P_DNS_PATCH_HPP
 

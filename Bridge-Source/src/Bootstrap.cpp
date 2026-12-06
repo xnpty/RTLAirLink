@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 /* Uses the public Lilu custom-kmod entry contract. Adapted from the Lilu BSD
  * startup flow (vit9696, 2016-2017); vendored license remains included.
  * Entry records only bounded static status. IOKit resources are created later
