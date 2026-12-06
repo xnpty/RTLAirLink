@@ -26,7 +26,7 @@ Video quay trực tiếp 30 giây không cắt ghép trên **macOS Tahoe 26.7.1 
 
 ## Hiệu năng thực tế (v1.0.0)
 
-Đo trực tiếp trên phần cứng thật (**Realtek RTL8852BE ↔ iPhone 13**, macOS Tahoe 26.7.1 / `25G241`, qua `awdl0`):
+Đo trực tiếp trên phần cứng thật (**Realtek RTL8852BE ↔ iPhone 13**, macOS Tahoe 26.7.1 / `25G241`, qua `awdl0`) trong **môi trường nhiễu sóng thực tế có khoảng 10–20 router 5 GHz và rất nhiều mạng 2.4 GHz xung quanh** (không phải môi trường phòng lab lý tưởng):
 
 | Kịch bản thực tế | Tốc độ (Thực tế / Trên dây) | Chi tiết kết nối & độ ổn định |
 | --- | --- | --- |

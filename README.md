@@ -26,7 +26,7 @@ Unedited 30-second live capture on **macOS Tahoe 26.7.1 (`25G241`) + Realtek RTL
 
 ## Real-World Performance (v1.0.0)
 
-Measured on real hardware (**Realtek RTL8852BE ↔ iPhone 13**, macOS Tahoe 26.7.1 / `25G241`, `awdl0`):
+Measured on real hardware (**Realtek RTL8852BE ↔ iPhone 13**, macOS Tahoe 26.7.1 / `25G241`, `awdl0`) in a **crowded everyday RF environment with ~10–20 nearby 5 GHz routers and numerous 2.4 GHz networks** (not an isolated/ideal lab environment):
 
 | Workload | Throughput (End-to-End / Wire) | Link & Reliability Details |
 | --- | --- | --- |

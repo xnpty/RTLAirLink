@@ -36,6 +36,8 @@ Research, architecture, and implementation by Anh Tài (`xnpty`) in RTLAirLink /
 
 ## Live Benchmarks (RTL8852BE ↔ iPhone 13, macOS Tahoe 26.7.1 / `25G241`)
 
+*Tested in a real-world crowded RF environment with ~10–20 nearby 5 GHz routers and numerous 2.4 GHz APs — not an isolated lab setup.*
+
 | Test | v0.4.0 (VHT80) | **v1.0.0 (Standalone 802.11ax HE-SU)** |
 | --- | --- | --- |
 | AirDrop Mac → iPhone (HTTP/3 QUIC, AX router) | ~24–49 MB/s e2e | **65.40 MB/s e2e / 76.2 MB/s wire** (`0 / 192,070` lost, `0` PTO) |

@@ -4,6 +4,8 @@ Live hardware verification was completed on a **Realtek RTL8852BE (`10ec:b852`, 
 
 ## Final v1.0.0 Live Hardware Matrix (2026-12-06, 8/8 AirDrop + Hotspot + S3 Sleep/Wake)
 
+*All measurements were taken in a crowded everyday RF environment (~10–20 surrounding 5 GHz routers and numerous 2.4 GHz networks), not a shielded/ideal lab environment.*
+
 - **AirDrop Mac → iPhone (HTTP/3 QUIC, 802.11ac router `Chu Dat_5G`, `awdl0`):** **`60.14 MB/s`** and **`60.84 MB/s`** end-to-end (`500M` bucket, `3.89–3.94 s` outbound), **`0` QUIC PTOs**, **`0` QUIC blackholes**, **`0` peer DELBAs**, **`0` `device_done=0`**, `768,169 / 256,320 = 2.997 / 3.000` A-MSDU packing, HE-SU locked at `MCS 7–11` (`720.6–1,200.9 Mbps`), `0` HE→VHT fallbacks.
 - **AirDrop Mac → iPhone (HTTP/3 QUIC, AX router peak):** **`65.40 MB/s` end-to-end** (`523 Mbps`, `4.116 s` total / `3.531 s` outbound), **`76.2 MB/s` payload wire / `77.9 MB/s` QUIC wire**, **`0 / 192,070` lost packets**, **`0` PTOs**.
 - **AirDrop Mac → iPhone (HTTP/1.1 TCP):** **`62.69 MB/s` end-to-end** (`73.1 MB/s` wire, `4.293 s`), **`1 / 196,329` lost packets**, **`99.96%` 3-subframe A-MSDU** (`2.999`/MPDU).
