@@ -13,6 +13,7 @@
 #include "RTLAirLink.hpp"
 #include "rtw89_chips.h"
 #include "rtw89_country_vote.hpp"
+#include "rtw89_driver_avail.hpp"
 #include "rtw89_scan_ioctl.hpp"
 #include "../rtw89_release.h"
 
@@ -57,6 +58,8 @@ struct RTLAirLink::NativeState {
     uint8_t countryCode[APPLE80211_MAX_CC_LEN] = { 'Z', 'Z', 0 };
     bool countrySetByMacOS = false;
     bool scanBridgeLogged = false;
+    uint32_t driverAvailCapsPosts = 0;  /* CARD_CAPABILITIES-triggered 0x37 posts since connect/wake */
+    uint64_t lastDriverAvailPost = 0;   /* uptime (ns) of last CARD_CAPABILITIES-triggered 0x37 post */
     uint32_t powerSave = APPLE80211_POWERSAVE_MODE_DISABLED;
     uint8_t rsnIe[64] = {};             /* set by IO80211 for the next join */
     uint8_t rsnIeLen = 0;
@@ -429,7 +432,12 @@ static bool assocLooksValid(const struct apple80211_assoc_data *d)
 /*  Coming and going                                                    */
 /* ------------------------------------------------------------------ */
 
-enum { kNativeEventLink = 1, kNativeEventScanDone = 2, kNativeEventScanAborted = 4 };
+enum {
+    kNativeEventLink = 1,
+    kNativeEventScanDone = 2,
+    kNativeEventScanAborted = 4,
+    kNativeEventDriverAvailable = 8,
+};
 
 void RTLAirLink::nativeEventsCall(thread_call_param_t self, thread_call_param_t)
 {
@@ -460,6 +468,8 @@ void RTLAirLink::nativeEvents()
     if (!_native || !_ns)
         return;
 
+    if ((events & kNativeEventDriverAvailable) && !_halting && !_asleep)
+        nativeDriverAvailable(true);
     if (events & (kNativeEventScanDone | kNativeEventScanAborted)) {
         UInt32 result = events & kNativeEventScanAborted ? 1 : 0;
 
@@ -484,6 +494,25 @@ void RTLAirLink::nativePost(unsigned int msg, void *data, size_t len)
         _ns->front.post_message(_ns->front.ctx, msg, data, len);
 }
 
+void RTLAirLink::nativeDriverAvailable(bool available)
+{
+    if (!_native || !_ns || _nativeClosing)
+        return;
+    Scratch buf(sizeof(Rtw89DriverAvailableEvent));
+    Rtw89DriverAvailableEvent *ev = reinterpret_cast<Rtw89DriverAvailableEvent *>(buf.p);
+
+    if (!ev)
+        return;
+    rtw89InitDriverAvailableEvent(ev, available,
+                                  available ? "RTLAirLink ready" : "RTLAirLink unavailable");
+    nativePost(APPLE80211_M_DRIVER_AVAILABLE, ev, sizeof(*ev));
+}
+
+void RTLAirLink::nativeNotifyDriverAvailable()
+{
+    nativeNotify(kNativeEventDriverAvailable);
+}
+
 void RTLAirLink::nativePowerChanged()
 {
     if (_ns) {
@@ -493,6 +522,8 @@ void RTLAirLink::nativePowerChanged()
         _ns->scanBootstrapTried = false;
         _ns->lastConnectedScan = 0;
         _ns->scanAskedAt = 0;
+        _ns->driverAvailCapsPosts = 0;
+        _ns->lastDriverAvailPost = 0;
     }
     nativePost(APPLE80211_M_POWER_CHANGED);
 }
@@ -1005,6 +1036,8 @@ int RTLAirLink::backEnable(void *ctx, bool on)
     }
     IOLockUnlock(me->_commandLock);
     LOG("interface %s: %d", on ? "enabled" : "disabled", ret);
+    if (on && ret == 0)
+        me->nativeNotifyDriverAvailable();
     return ret;
 }
 
@@ -2234,6 +2267,25 @@ int RTLAirLink::nativeRequest(bool isSet, int number, void *data)
          */
         if (advertiseWPA3())
             d->capabilities[6] |= 0x01;
+        /*
+         * When enX attaches after airportd has already launched, airportd's
+         * interfaceAdded() initializes node->isDriverAvailable = false, subscribes
+         * to APPLE80211_M_DRIVER_AVAILABLE (0x37), links the node, and immediately
+         * reads CARD_CAPABILITIES. Scheduling 0x37 asynchronously here guarantees
+         * airportd receives availability even if our boot-time post fired before
+         * interfaceAdded() subscribed, preventing persistent error 37
+         * ("driver not available") on auto-join and wake.
+         */
+        if (_probed && !_asleep && !_halting) {
+            uint64_t now = 0;
+            absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+            if (rtw89ShouldAnnounceDriverAvailOnCaps(_ns->driverAvailCapsPosts,
+                                                     _ns->lastDriverAvailPost, now)) {
+                _ns->driverAvailCapsPosts++;
+                _ns->lastDriverAvailPost = now;
+                nativeNotifyDriverAvailable();
+            }
+        }
         return kIOReturnSuccess;
     }
     case APPLE80211_IOC_POWER: {
@@ -2259,6 +2311,8 @@ int RTLAirLink::nativeRequest(bool isSet, int number, void *data)
                 ret);
             if (ret)
                 return kIOReturnError;
+            if (d->power_state[0] == APPLE80211_POWER_ON)
+                nativeDriverAvailable(true);
             nativePost(APPLE80211_M_POWER_CHANGED, nullptr, 0);
             return kIOReturnSuccess;
         }

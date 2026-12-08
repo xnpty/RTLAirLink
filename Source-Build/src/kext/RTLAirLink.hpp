@@ -115,6 +115,9 @@ private:
     void nativePost(unsigned int msg, void *data = nullptr, size_t len = 0);
     /* macOS asks again whether the radio is on */
     void nativePowerChanged();
+    /* Tell airportd the driver is ready (APPLE80211_M_DRIVER_AVAILABLE, 0x37) */
+    void nativeDriverAvailable(bool available = true);
+    void nativeNotifyDriverAvailable();
     static bool frontExpected();
     int nativeRequest(bool isSet, int number, void *data);
     int nativeAwdlSyncRequest(bool isSet, int number, void *data);

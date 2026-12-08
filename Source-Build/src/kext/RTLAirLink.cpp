@@ -613,6 +613,8 @@ bool RTLAirLink::start(IOService *provider)
 
         if (up)
             LOG("could not start the radio: %d", up);
+        else
+            nativeNotifyDriverAvailable();
         publishLink();
     } else if (!setupInterface()) {
         LOG("could not create the network interface");
@@ -1101,11 +1103,16 @@ void RTLAirLink::wakeRadio()
     absolutetime_to_nanoseconds(end - start, &end);
     if (!bringUp) {
         LOG("awake: radio stays off");
+        if (_native)
+            nativeDriverAvailable(true);
         return;
     }
     LOG("awake: radio on: %d (%llu ms)", ret, end / 1000000ULL);
-    if (_native)
+    if (_native) {
+        if (ret == 0)
+            nativeDriverAvailable(true);
         nativePowerChanged();
+    }
 }
 
 void RTLAirLink::teardown()
