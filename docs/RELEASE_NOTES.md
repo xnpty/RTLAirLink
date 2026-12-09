@@ -8,7 +8,7 @@ Research, architecture, and implementation by Anh Tài (`xnpty`) in RTLAirLink /
 
 - **Full RTL8852CE (`10ec:c852`) & RTL8852BTE (`10ec:b520`) AX AWDL / HE-SU Unlock (Community Testers Welcome):**
   - Opened **all 11** AX dual-`chanctx` AWDL gates cleanly to `RTL8852B || RTL8852BT || RTL8852C` (self-address CAM, peer RX BlockAck CAM including `RTW89_BACAM_V0_EXT` on 8852C, auxiliary BSSID CAM & readiness, AX SCC RX filter & scan-complete restore, high Address CAM placement, TXWD port/rate/sequence preservation, TXWD diagnostics, and immediate AWDL data RX release) — automatically enabling RTL8852CE's `448 KB` SRAM `256`-MPDU burst budget and `7,800 B` (5-subframe) A-MSDU scaling.
-  - Fixed `-95` (`-EOPNOTSUPP`) join abort on cards without self-address CAM (`owly_awdl_idle.inc`, adapted from `FranciumOS-org/AirPort_RTW89` v0.8.0).
+  - Fixed `-95` (`-EOPNOTSUPP`) join abort on cards without self-address CAM (`owly_awdl_idle.inc`, merged back from community fixes built on RTLAirLink's AWDL base in `AirPort_RTW89` v0.8.0).
 - **Bluetooth/Wi-Fi Coex Silent Scoreboard Fix (`-rtw89btstrict` opt-out):**
   - Treats an all-zero macOS Bluetooth scoreboard as silent/idle-on instead of BT-off (`third_party/rtw89/coex.c`, `RTLAirLink.cpp`) so hardware PTA stops parking the antenna on `WONLY` (`gnt_bt = 0`) and dropping Continuity BLE links (adapted from `AirPort_RTW89` PR #26).
 - **Auto-Join After S3 Wake & Wi-Fi Off/On ([#3](https://github.com/xnpty/RTLAirLink/issues/3)):**
@@ -17,7 +17,7 @@ Research, architecture, and implementation by Anh Tài (`xnpty`) in RTLAirLink /
   - Wired missing scalar `APPLE80211_IOC_POWERSAVE` in `backIoctl()`, cleared Port 0 LPS cleanly before `add_interface()` creates Port 1 AWDL and at the start of `mlme_teardown()`.
   - Added `owly_link_data_bulk()` & `owly_mc_pick_slots_ex()`: interactive Continuity/Universal Clipboard exchanges stay in **8/16 interleaved slots (`0x5555`)**, sustained AirDrop escalates to **14/16 (`0x7F7F`)**, fresh sync enable gets a **3 s 4/16 discovery boost (`0x1111`)**, plus `-owlymc8` / `owlymcslots=2..14` boot-args.
   - Hardened `OwlyBT5Patch` Rules 12–13 fail-closed checks with cross-segment `__TEXT -> __DATA` RIP-relative displacements and non-spammy `IOLog` reporting (`0x3fff` on `25G241`, core Rules 1–9 `0x1ff` confirmed on `25G342`).
-- **AWDL RX / MC / `SET 129`, Tahoe `26.7.1`/`26.7.3` Compatibility & Bridge ABI Diagnostics (adapted from `AirPort_RTW89` v0.8.0 PRs #25/#27/#28):**
+- **AWDL RX / MC / `SET 129`, Tahoe `26.7.1`/`26.7.3` Compatibility & Bridge ABI Diagnostics (merged back from community fixes built on RTLAirLink's AWDL base in `AirPort_RTW89` v0.8.0 PRs #25/#27/#28):**
   - Admits already-received unicast IPv6 AWDL frames even when `tx_paused` is set during multichannel leave; accepts sparse/mixed `SET 129` social channel sequences; enables multichannel AWDL on 2.4 GHz ch-6 APs (`home = true` when idle, follows peers to 5 GHz ch 149/44) and tracks peers heard on the AP's own social channel (`ap_peer_ch`).
   - Accepts both `VIRTUAL_IF_CREATE`/`DELETE` version `0` (`26.7.3`) and `1` (`26.7.1`), accepts inline WPA2 associate passphrase (`kHostCipherPassphrase = 10`), refreshes `OwlySoftwareAWDL*`/`OwlyMC*`/`OwlyNativeTX*` ioreg properties on `SET 117`/`SET 151`, logs refused sync template TLVs, and adds `OwlyEB1FrontendUUIDExpected/Actual/Match/ABIFallback` + bounded `__TEXT` ABI fallback (`RTW89 Front API = 11`) in `RTLAirBridge.kext`.
 
