@@ -6,7 +6,7 @@ Research, architecture, and implementation by Anh Tài (`xnpty`) in RTLAirLink /
 
 ## What's New in v1.1.0
 
-- **Full RTL8852CE (`10ec:c852`) & RTL8852BTE (`10ec:b520`) AX AWDL / HE-SU Unlock (Calling Community & FranciumOS Testers!):**
+- **Full RTL8852CE (`10ec:c852`) & RTL8852BTE (`10ec:b520`) AX AWDL / HE-SU Unlock (Community Testers Welcome):**
   - Opened **all 11** AX dual-`chanctx` AWDL gates cleanly to `RTL8852B || RTL8852BT || RTL8852C` (self-address CAM, peer RX BlockAck CAM including `RTW89_BACAM_V0_EXT` on 8852C, auxiliary BSSID CAM & readiness, AX SCC RX filter & scan-complete restore, high Address CAM placement, TXWD port/rate/sequence preservation, TXWD diagnostics, and immediate AWDL data RX release) — automatically enabling RTL8852CE's `448 KB` SRAM `256`-MPDU burst budget and `7,800 B` (5-subframe) A-MSDU scaling.
   - Fixed `-95` (`-EOPNOTSUPP`) join abort on cards without self-address CAM (`owly_awdl_idle.inc`, adapted from `FranciumOS-org/AirPort_RTW89` v0.8.0).
 - **Bluetooth/Wi-Fi Coex Silent Scoreboard Fix (`-rtw89btstrict` opt-out):**
