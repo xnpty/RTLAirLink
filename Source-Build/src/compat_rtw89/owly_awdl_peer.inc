@@ -550,7 +550,11 @@ static int owly_peer_ba_firmware(struct owly_awdl_radio_peer *p,unsigned tid,boo
  struct ieee80211_ampdu_params a={.sta=p->sta,.tid=(u16)tid,.ssn=ssn,.buf_size=window,.amsdu=amsdu};
  struct rtw89_ba_cam_entry *entry;bool found=false;int rc;lockdep_assert_wiphy(glue_hw()->wiphy);
  if(static_cam)*static_cam=false;
- if(!sl || tid>=16 || dev->chip->chip_id!=RTL8852B)return -EOPNOTSUPP;
+ /* RTL8852B/RTL8852BT (V0, 4 dynamic) and RTL8852C (V0_EXT, 8 static + 8
+  * dynamic) all use rtw89_fw_h2c_ba_cam() for per-peer AWDL RX BlockAck. */
+ if(!sl || tid>=16 ||
+    (dev->chip->chip_id!=RTL8852B && dev->chip->chip_id!=RTL8852BT &&
+     dev->chip->chip_id!=RTL8852C))return -EOPNOTSUPP;
  /* Preserve H2C errors. Upstream intentionally returns success when static
   * BA CAM is full: RTL8852B can create dynamic entries automatically.
   * A missing static entry is only an error without that hardware fallback. */

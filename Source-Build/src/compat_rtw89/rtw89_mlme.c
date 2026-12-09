@@ -1329,6 +1329,14 @@ static void mlme_teardown(u16 deauth_reason)
     if (mlme.state == RTW89_MLME_IDLE)
         return;
 
+    /* Leave firmware LPS cleanly before deauth, key removal, and chanctx release
+     * so standalone AWDL never inherits a power-gated or stale LPS state. */
+    if (mlme.vif->cfg.ps) {
+        mlme.vif->cfg.ps = false;
+        if (ops->vif_cfg_changed)
+            ops->vif_cfg_changed(mlme.hw, mlme.vif, BSS_CHANGED_PS);
+    }
+
     int i;
 
     wiphy_delayed_work_cancel(mlme.hw->wiphy, &mlme.timeout_work);

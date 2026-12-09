@@ -251,10 +251,18 @@ static void testRpaBridgePageRules()
     assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == 0);
 
     // Rules 12, 13, 14 all share page 0x235000 (AddFAL, RemFAL, ClearFAL).
+    // Verify Rules 12 & 13 fail closed on a 1-byte __TEXT->__DATA displacement shift.
     memset(page, 0xcc, sizeof(page));
-    memcpy(page + 0x1f9, OwlyBT5Patch::kRpaFalAddFind, sizeof(OwlyBT5Patch::kRpaFalAddFind));
-    memcpy(page + 0x519, OwlyBT5Patch::kRpaFalRemFind, sizeof(OwlyBT5Patch::kRpaFalRemFind));
+    memcpy(page + 0x1a5, OwlyBT5Patch::kRpaFalAddFind, sizeof(OwlyBT5Patch::kRpaFalAddFind));
+    memcpy(page + 0x4dc, OwlyBT5Patch::kRpaFalRemFind, sizeof(OwlyBT5Patch::kRpaFalRemFind));
     memcpy(page + 0x894, OwlyBT5Patch::kRpaFalClrFind, sizeof(OwlyBT5Patch::kRpaFalClrFind));
+    page[0x1a5 + 3] ^= 0x01; // mutate AddFAL __DATA rel32 (0x9035cb)
+    page[0x4dc + 3] ^= 0x01; // mutate RemFAL __DATA rel32 (0x903294)
+    page[0x894 + 7] ^= 0x01; // mutate ClearFAL __DATA rel32 (0x902ed2)
+    assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == 0);
+    page[0x1a5 + 3] ^= 0x01;
+    page[0x4dc + 3] ^= 0x01;
+    page[0x894 + 7] ^= 0x01;
     const uint32_t falMask = OwlyBT5Patch::kBitRpaFalAddHook |
                              OwlyBT5Patch::kBitRpaFalRemHook |
                              OwlyBT5Patch::kBitRpaFalClearHook;
@@ -266,6 +274,8 @@ static void testRpaBridgePageRules()
     assert(memcmp(page + 0x51c, wantCallC, sizeof(wantCallC)) == 0);
     assert(memcmp(page + 0x899, wantCallD, sizeof(wantCallD)) == 0);
     assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == 0);
+    assert((OwlyBT5Patch::kCoreRulesMask | OwlyBT5Patch::kRpaBridgeRulesMask) ==
+           OwlyBT5Patch::kAllRulesMask);
 }
 
 #if defined(__x86_64__) && defined(__APPLE__)

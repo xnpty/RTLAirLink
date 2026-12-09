@@ -6,7 +6,7 @@
 
 - **Wi-Fi native macOS:** Đầy đủ Wi-Fi cá nhân (**Open / WPA2 / WPA3 SAE + PMF**), **Wi-Fi doanh nghiệp (`802.1X` / `WPA2-Enterprise` / PEAP / EAP-TLS / EAP-TTLS / eduroam)**, Mesh Roaming `802.11k/v/r`, Dịch vụ Định vị và **S3 Sleep/Wake** hoạt động ổn định.
 - **Apple Continuity:** **AirDrop 802.11ax native** (đo thực tế tới `65.4 MB/s` trên RTL8852BE, 2 chiều, có router và không router, `0` PTO / `0` DELBA), **Instant Hotspot 5 GHz WPA3** (nối trực tiếp kể cả khi không mở Cài đặt trên iPhone), **Handoff**, **Universal Clipboard**, **Continuity Camera**, **Sidecar**, **Auto Unlock** và **iPhone Mirroring 60 fps**.
-- **Tình trạng hỗ trợ phần cứng:** **RTL8852BE** (Wi-Fi 6) đã được kiểm thử và xác minh đầy đủ trên phần cứng thật. Driver và firmware cho các mẫu Realtek PCIe `rtw89` khác (`RTL8852BTE`, `RTL8852CE`, `RTL8851BE`, `RTL8852AE`, `RTL8922AE`, `RTL8922DE`) đã được đóng gói sẵn nhưng **chưa kiểm thử thực tế** — hoan nghênh cộng đồng gửi kết quả test.
+- **Tình trạng hỗ trợ phần cứng:** **RTL8852BE** (Wi-Fi 6) đã được kiểm thử và xác minh đầy đủ trên phần cứng thật. **RTL8852CE** (Wi-Fi 6E) và **RTL8852BTE** (Wi-Fi 6) hiện đã được **mở khóa toàn bộ đường truyền AWDL / AirDrop 802.11ax HE-SU & Continuity native** (bao gồm tự mở rộng A-MSDU `7,800 B` trên SRAM `448 KB` của RTL8852CE và vá lỗi nối mạng `-95` của RTL8852BTE) — **mời cộng đồng dùng RTL8852CE & RTL8852BTE (kể cả tester từ FranciumOS!) tham gia test và gửi log**. Driver và firmware cho `RTL8851BE`, `RTL8852AE`, `RTL8922AE`, `RTL8922DE` cũng đã đóng gói sẵn.
 
 **Nghiên cứu, thiết kế và triển khai bởi Anh Tài (`xnpty`) — RTLAirLink / Owly.**
 
@@ -39,7 +39,7 @@ Video quay trực tiếp 30 giây không cắt ghép trên **macOS Tahoe 26.7.1 
 | **S3 Sleep & Wake (Ngủ / Thức)** | **Hoạt động ổn định hoàn chỉnh** | Chuẩn `KEV_DL_LINK_ON`, nối lại nhanh `150 ms` & phục hồi Continuity sau `~2 s` |
 | **iPhone Mirroring** | **Mượt 60 fps** | Auto-RTG tự khóa đủ `16/16` slot AWDL (`0xffff`) qua `rtlairlink-rtgd` |
 
-## Trọn bộ tính năng Apple trên RTLAirLink v1.0.0
+## Trọn bộ tính năng Apple trên RTLAirLink v1.1.0
 
 - **Driver Wi-Fi native độc lập 100% & Hỗ trợ đầy đủ Wi-Fi doanh nghiệp (Enterprise):** Hoạt động tự nhiên trên giao diện `en1` + `awdl0` của macOS — đầy đủ Cài đặt Hệ thống, menu Wi-Fi Trung tâm điều khiển, Dịch vụ Định vị, **Open / WPA2-Personal / WPA3-Personal (SAE + PMF)**, **hỗ trợ đầy đủ Wi-Fi doanh nghiệp (802.1X / WPA2-Enterprise / SHA-256 802.1X qua `eapolclient` gốc của macOS: PEAP, EAP-TLS, EAP-TTLS, eduroam, RADIUS công ty/trường học)**, 802.11ax/ac/n, tuân thủ quy định tần số 5 GHz theo quốc gia (`TR`, `IL`, `JP`, ETSI/CEPT, FCC/APAC) và nhận diện mã vùng 802.11d tức thì ngay khi khởi động.
 - **AirDrop 802.11ax HE-SU & Kỷ luật khe truyền 0-DELBA:** Khởi động trực tiếp vào 5 GHz 80 MHz 2×2 HE-SU (`MCS 0–11`, lên tới `1,200.9 Mbps` PHY) với `AC_BE` 4 ms TXOP burst (`HE EDCA`), gom gói vi giây HTTP/3 QUIC `180 µs` (`2.997 / 3.000` A-MSDU), chặn phát tràn sang dot-slot (`.`) loại bỏ hoàn toàn `DELBA` và QUIC blackhole trên router chia lịch, đường nhận AWDL RX zero-allocation, `GET 570` HE capability + RX BlockAck `128 MPDU` (`EID 159`) an toàn cho SRAM, và tự động fallback **HE (Wi-Fi 6) → VHT80 (Wi-Fi 5)** độc lập theo từng thiết bị Apple đời cũ.
@@ -51,23 +51,23 @@ Video quay trực tiếp 30 giây không cắt ghép trên **macOS Tahoe 26.7.1 
 
 ---
 
-## Cài đặt v1.0.0 (Tất-cả-trong-một)
+## Cài đặt v1.1.0 (Tất-cả-trong-một)
 
 ### Cài nhanh bằng 1 lệnh Terminal (khuyên dùng)
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-rtlairlink.sh | bash
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-rtlairlink.sh | bash
 ~~~
 
 Cài kèm luôn bộ kext Bluetooth Realtek USB đã đóng gói sẵn (`BlueToolFixup.kext` + `RealtekBluetoothFirmware.kext` + `-btlfxallowanyaddr` + khóa NVRAM Bluetooth):
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-rtlairlink.sh | bash -s -- --with-bluetooth
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-rtlairlink.sh | bash -s -- --with-bluetooth
 ~~~
 
 ### Cài offline / bằng file ZIP
 
-1. Tải và giải nén [RTLAirLink-v1.0.0-x86_64.zip](https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/RTLAirLink-v1.0.0-x86_64.zip).
+1. Tải và giải nén [RTLAirLink-v1.1.0-x86_64.zip](https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/RTLAirLink-v1.1.0-x86_64.zip).
 2. Mở `Install-RTLAirLink.command`, kiểm tra đúng phân vùng EFI trong bản xem trước rồi gõ `y` để sao lưu và cài.
 3. Khởi động lại macOS.
 
@@ -84,19 +84,19 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-
 
 ## Danh sách card Realtek PCIe hỗ trợ
 
-Hiện **RTL8852BE** (Wi-Fi 6) là mẫu duy nhất đã được kiểm thử và xác minh đầy đủ trên máy thật. Driver và firmware cho các mẫu Realtek PCIe `rtw89` khác dưới đây đã được nhúng sẵn, nhưng **chưa được kiểm thử trên phần cứng thật** và cần cộng đồng xác minh thêm.
+**RTL8852BE** (Wi-Fi 6) đã được xác minh đầy đủ trên phần cứng thật. **RTL8852BTE** (`10ec:b520`) và **RTL8852CE** (`10ec:c852`) hiện đã được **mở khóa toàn diện cả 11 cổng AWDL 802.11ax HE-SU, RX/TX BlockAck, CAM và Continuity** và sẵn sàng cho cộng đồng kiểm thử trên máy thật.
 
 | Mẫu card | PCI ID (`10ec:xxxx`) | Chuẩn Wi-Fi | Wi-Fi (`en1`) | AirDrop / AWDL (`awdl0`) |
 | --- | --- | --- | --- | --- |
 | **RTL8852BE** | `10ec:b852`, `10ec:b85b` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Đã kiểm thử (Verified)** | **Đã kiểm thử đầy đủ** (HE-SU tới `65.4 MB/s` thực tế / `76.2 MB/s` wire, Instant Hotspot, S3 Sleep/Wake, đầy đủ Continuity) |
-| **RTL8852BTE** | `10ec:b520` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Cần kiểm thử** (đã nhúng driver & FW) | **Cần kiểm thử phần cứng** (cùng họ `8852B` có `chanctx=2`; hiện tạm giới hạn ở `RTL8852B` chờ máy thật xác nhận) |
-| **RTL8852CE** | `10ec:c852` | Wi-Fi 6E (802.11ax, 2×2, 160 MHz) | **Cần kiểm thử** (đã nhúng driver & FW) | **Cần kiểm thử phần cứng** (`chanctx=2`, gen AX; hiện tạm giới hạn ở `RTL8852B` chờ máy thật xác nhận) |
+| **RTL8852BTE** | `10ec:b520` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Đã mở khóa — Cần tester** (vá lỗi nối mạng `-95` + BT coex) | **Đã mở khóa AWDL AX HE-SU đầy đủ — Cần tester** (mở trọn 11 cổng CAM/BA/RX/TX, cùng kiến trúc dual-`chanctx` với 8852BE) |
+| **RTL8852CE** | `10ec:c852` | Wi-Fi 6E (802.11ax, 2×2, 160 MHz) | **Đã mở khóa — Cần tester** (mật khẩu inline + BT coex) | **Đã mở khóa AWDL AX HE-SU đầy đủ — Cần tester** (mở trọn 11 cổng CAM/BA/RX/TX; tự mở lên `7,800 B` A-MSDU 5-subframe & burst `256`-MPDU trên SRAM `448 KB`) |
 | **RTL8851BE** | `10ec:b851` | Wi-Fi 6 (802.11ax, 1×1, 80 MHz) | **Cần kiểm thử** (đã nhúng driver & FW) | **Giới hạn phần cứng** (không có dual hardware channel context, `chanctx=0`) |
 | **RTL8852AE** | `10ec:8852`, `10ec:a85a` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Cần kiểm thử** (đã nhúng driver & FW) | **Giới hạn phần cứng** (firmware thiếu dual channel context / beacon filtering, `chanctx=1`) |
 | **RTL8922AE** | `10ec:8922`, `10ec:892b` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Cần kiểm thử** (đã nhúng driver & FW) | **Cần kiểm thử phần cứng** (thế hệ Wi-Fi 7 `BE`, chờ máy thật kiểm thử và mở khóa) |
 | **RTL8922DE** | `10ec:892d`, `10ec:882d`, `10ec:895d` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Cần kiểm thử** (đã nhúng driver & FW) | **Cần kiểm thử phần cứng** (thế hệ Wi-Fi 7 `BE`, chờ máy thật kiểm thử và mở khóa) |
 
-> **Hoan nghênh cộng đồng cùng kiểm thử:** Mọi card trong bảng trên đều đã được khai báo PCI ID và nhúng sẵn driver `rtw89` + firmware. Nếu bạn đang dùng `RTL8852BTE`, `RTL8852CE`, `RTL8851BE`, `RTL8852AE`, `RTL8922AE` hoặc `RTL8922DE`, hãy thử cài và gửi log `sudo rtlairlinkctl status` / `sudo rtlairlinkctl log` qua GitHub Issues để cùng xác minh và mở khóa thêm các dòng card mới.
+> **Tìm tester dùng RTL8852CE & RTL8852BTE (kể cả anh em từ FranciumOS!):** Cả hai dòng card nay đã được mở trọn bộ AirDrop 802.11ax HE-SU, S3 Sleep/Wake, Mesh Roaming 802.11k/v/r, Instant Hotspot và BT 5.0 Continuity của RTLAirLink. Nếu bạn đang dùng `RTL8852CE` hoặc `RTL8852BTE` (hoặc `RTL8851BE`/`8852AE`/`8922AE`/`8922DE`), hãy cài thử và mở GitHub Issue kèm `sudo rtlairlinkctl status`, `sudo rtlairlinkctl log` và tốc độ AirDrop đo được!
 
 **Yêu cầu:** macOS Tahoe 26 (`x86_64`, Intel hoặc AMD) dùng OpenCore và Python 3.9 trở lên.
 
@@ -106,14 +106,15 @@ Hiện **RTL8852BE** (Wi-Fi 6) là mẫu duy nhất đã được kiểm thử v
 
 - **Chạy thử xem trước (không ghi EFI):**
   ~~~bash
-  curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-rtlairlink.sh | bash -s -- --efi /Volumes/EFI --dry-run
+  curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-rtlairlink.sh | bash -s -- --efi /Volumes/EFI --dry-run
   ~~~
 - **Kiểm tra kext đã nạp sau khi khởi động lại:**
   ~~~bash
   kmutil showloaded --list-only | grep -Ei 'Lilu|IOSkywalkFamily|IO80211FamilyLegacy|AMFIPass|io\.github\.xnpty\.RTLAirLink|BlueToolFixup|RealtekBluetoothFirmware'
   ~~~
 - **Công cụ dòng lệnh (`rtlairlinkctl`):** `sudo rtlairlinkctl status` · `sudo rtlairlinkctl log` · `awdl-he on|off` · `awdl-coalesce off|0..500` · `awdl-amsdu auto|3|4|5` · `awdl-txop on|off` · `/usr/local/libexec/rtlairlink-rtgd --status`.
-- **Các boot-arg tùy chọn tắt tính năng:** `-rtw89nowpa3` · `-rtw89noroam` · `-rtw89nops` · `-rtlaibt5off` · `-rtlaip2pdnsoff`.
+- **Các boot-arg tùy chọn & tinh chỉnh:** `-rtw89nowpa3` · `-rtw89noroam` · `-rtw89nops` · `-rtw89btstrict` · `-owlymc8` / `owlymcslots=2..14` · `-owlynomc` · `-rtlaibt5off` · `-rtlaip2pdnsoff`.
+- **Lưu ý quan trọng — không nạp kèm `BroadTek.kext`:** `RTLAirBridge.kext` đã tích hợp sẵn bộ vá `OwlyBT5Patch` + `OwlyP2PDNSPatch` (`OwlyEB1BT5PatchMask = 0x3fff` trên `25G241`; bộ lõi Quy tắc 1–9 `0x1ff` đã xác nhận chạy ổn trên `25G342`, kể cả BT onboard AzureWave `13d3:3571`). Nạp đồng thời `BroadTek.kext` và `RTLAirBridge.kext` sẽ xung đột trên `/usr/sbin/bluetoothd` — bộ cài sẽ tự động gỡ `org.franciumos.BroadTek`.
 - **Khôi phục EFI:** Bản sao lưu đầy đủ luôn nằm tại `~/Downloads/RTLAirLink-Backups/`. [Hướng dẫn khôi phục](docs/INSTALL.md#recover-the-efi) · [Báo lỗi trên GitHub](https://github.com/xnpty/RTLAirLink/issues/new)
 
 ## Build từ mã nguồn

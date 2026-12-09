@@ -59,7 +59,7 @@ def main():
         raise SystemExit('SERVICE_RUNTIME_ALLOCATED_BEFORE_STAGE_GATE')
     if callback.count('if (!owlyStartupPlan.eventRouteAllowed()) return;') != 2:
         raise SystemExit('HEADER_OR_ROUTE_STAGE_GATE_MISSING')
-    if callback.index('if (!owlyStartupPlan.eventRouteAllowed()) return;') > callback.index('loadedUUIDMatches('):
+    if callback.index('if (!owlyStartupPlan.eventRouteAllowed()) return;') > callback.index('loadedUUID('):
         raise SystemExit('FRONTEND_HEADER_READ_BEFORE_STAGE_GATE')
     family = callback[callback.index('OwlyStatus::flag("OwlyEB1FamilyCallback"'):]
     if family.index('if (!owlyStartupPlan.eventRouteAllowed()) return;') > family.index('loadedUUIDMatches('):

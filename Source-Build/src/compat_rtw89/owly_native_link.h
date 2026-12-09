@@ -84,6 +84,9 @@ struct owly_native_link {
     uint16_t wifi_sequence, awdl_sequence;
     uint64_t generation, last_now_us, pause_started_us, preferred_us;
     uint64_t last_unicast_activity_us;
+    uint64_t bulk_window_us, last_bulk_us;
+    uint32_t bulk_window_bytes;
+    uint16_t bulk_window_frames;
     struct owly_link_peer peers[OWLY_LINK_PEERS];
     struct owly_link_frame queue[OWLY_LINK_QUEUE];
     unsigned head, count;
@@ -141,6 +144,7 @@ int owly_link_build_tx(const uint8_t *eth,size_t len,const uint8_t local[6],
 bool owly_link_promote_qos(uint8_t *frame,size_t *length,size_t cap,
                            uint16_t qos_sn,uint8_t tid);
 bool owly_link_data_busy(const struct owly_native_link *s,uint64_t now);
+bool owly_link_data_bulk(const struct owly_native_link *s,uint64_t now);
 int owly_link_enqueue(struct owly_native_link *s,const uint8_t *eth,size_t len,
                       uint64_t now);
 /* Select one due frame. Before the first MIF, hold only Bonjour that was

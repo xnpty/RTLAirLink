@@ -425,6 +425,10 @@ static bool assocLooksValid(const struct apple80211_assoc_data *d)
         return true;
     if (d->ad_auth_upper != APPLE80211_AUTHTYPE_NONE && !secure)
         return false;
+    /* A personal network's password can arrive inline as the key with cipher
+     * type 10 instead of a 32-byte PMK (observed on macOS 26.7.1 / 25G241). */
+    if (secure && d->ad_key.key_cipher_type == kHostCipherPassphrase)
+        return d->ad_key.key_len > 0 && d->ad_key.key_len <= sizeof(d->ad_key.key);
     return secure ? d->ad_key.key_len == 32 : d->ad_key.key_len == 0;
 }
 
@@ -1321,7 +1325,10 @@ int RTLAirLink::backIoctl(void *ctx, void *interface, void *vif, void *ifnet, un
         return EINVAL;
     if (len == 0) {
         if (scalarPowerSave) {
+            if (reqVal > APPLE80211_POWERSAVE_MODE_MAX_POWERSAVE)
+                return EINVAL;
             me->_ns->powerSave = reqVal;
+            rtw89_glue_set_powersave(me->_ns->powerSave != APPLE80211_POWERSAVE_MODE_DISABLED);
             return 0;
         }
         if (!scalarDisassociate)
@@ -1492,7 +1499,8 @@ int RTLAirLink::nativeAssociate(void *data)
     const uint32_t personal = APPLE80211_AUTHTYPE_WPA_PSK | APPLE80211_AUTHTYPE_WPA2_PSK |
                               APPLE80211_AUTHTYPE_SHA256_PSK | kSaeAuth;
     struct rtw89_glue_link link;
-    const uint8_t *bssid, *pmk = nullptr;
+    const uint8_t *bssid, *pmk = nullptr, *password = nullptr;
+    size_t passwordLen = 0;
     bool secure, enterprise, fromPassphrase = false;
     int ret;
 
@@ -1521,6 +1529,19 @@ int RTLAirLink::nativeAssociate(void *data)
         /* the password itself (macOS sends it so to a card that does SAE):
          * SAE with it, or the WPA2 pairwise master key derived from it */
         fromPassphrase = true;
+        password = _ns->joinPass;
+        passwordLen = _ns->joinPassLen;
+    } else if (secure && d->ad_key.key_cipher_type == kHostCipherPassphrase) {
+        /* Inline passphrase inside the associate request (macOS 26.7.1 /
+         * 25G241 sends cipher type 10 rather than a 32-byte PMK). */
+        if (!d->ad_key.key_len || d->ad_key.key_len > sizeof(d->ad_key.key)) {
+            LOG("join: inline password of %u bytes refused", d->ad_key.key_len);
+            return kIOReturnBadArgument;
+        }
+        password = d->ad_key.key;
+        passwordLen = d->ad_key.key_len;
+        fromPassphrase = true;
+        LOG("join: the request carries the password itself, %u bytes", d->ad_key.key_len);
     } else if (secure) {
         /* IO80211 hands over the pairwise master key; the 4-way handshake is
          * the driver's */
@@ -1554,12 +1575,12 @@ int RTLAirLink::nativeAssociate(void *data)
         if (ret == -2 && bssid)
             ret = rtw89_glue_join_ext(d->ad_ssid, d->ad_ssid_len, nullptr, ie, ieLen);
     } else if (fromPassphrase) {
-        const char *pass = (const char *)_ns->joinPass;
+        const char *pass = (const char *)password;
 
-        ret = rtw89_glue_join_password(d->ad_ssid, d->ad_ssid_len, bssid, pass, _ns->joinPassLen);
+        ret = rtw89_glue_join_password(d->ad_ssid, d->ad_ssid_len, bssid, pass, passwordLen);
         if (ret == -2 && bssid)
             ret = rtw89_glue_join_password(d->ad_ssid, d->ad_ssid_len, nullptr, pass,
-                                           _ns->joinPassLen);
+                                           passwordLen);
     } else {
         ret = rtw89_glue_join_pmk(d->ad_ssid, d->ad_ssid_len, bssid, pmk);
         if (ret == -2 && bssid) /* that access point is not in the list: any of the network's */
@@ -1571,7 +1592,7 @@ int RTLAirLink::nativeAssociate(void *data)
             ret = rtw89_glue_join_ext(d->ad_ssid, d->ad_ssid_len, nullptr, nullptr, 0);
         else if (fromPassphrase)
             ret = rtw89_glue_join_password(d->ad_ssid, d->ad_ssid_len, nullptr,
-                                           (const char *)_ns->joinPass, _ns->joinPassLen);
+                                           (const char *)password, passwordLen);
         else
             ret = rtw89_glue_join_pmk(d->ad_ssid, d->ad_ssid_len, nullptr, pmk);
     }
@@ -2624,6 +2645,51 @@ int RTLAirLink::nativeRequest(bool isSet, int number, void *data)
 
 /* Only invoked for this controller's acknowledged role-6 cookie. The family
  * owns the kernel buffers. No userspace pointer is dereferenced on this path. */
+#if defined(OWLY_AWDL_SOFTWARE_SYNC) && OWLY_AWDL_SOFTWARE_SYNC
+/* Publish software AWDL/MC/HE status properties after GET117, SET117, and
+ * SET151 so ioreg never shows stale 'No' values once macOS enables sync. */
+static void owlyPublishAWDLSync(IORegistryEntry *e)
+{
+    struct rtw89_glue_awdl_sync_status st={};
+    if (rtw89_glue_awdl_sync_status(&st)) return;
+    e->setProperty("OwlySoftwareAWDLEnabled",st.enabled);
+    e->setProperty("OwlySoftwareAWDLScanPaused",st.scan_paused);
+    e->setProperty("OwlySoftwareAWDLActive",st.active);
+    e->setProperty("OwlySoftwareAWDLTemplate",st.has_template);
+    e->setProperty("OwlySoftwareAWDLRequested",st.requested);
+    e->setProperty("OwlySoftwareAWDLHandoffs",st.handed_off,64);
+    e->setProperty("OwlySoftwareAWDLFailures",st.failed,64);
+#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+    e->setProperty("OwlyNativeMIHandoffs",st.native_mi_handed_off,64);
+#endif
+    e->setProperty("OwlyNativeConfigMask",st.config_mask,32);
+    e->setProperty("OwlyNativeConfigMasterChannel",st.master_channel,32);
+    e->setProperty("OwlyNativeConfigSyncRole",st.sync_role,32);
+    e->setProperty("OwlyNativeConfigPSFPeriodMS",st.psf_period_ms,32);
+    e->setProperty("OwlyNativeConfigRSSIDrops",st.rejected_rssi,64);
+    e->setProperty("OwlyMCEnabled",st.mc_enabled);
+    e->setProperty("OwlyMCVisits",st.mc_visits,64);
+    e->setProperty("OwlyMCNullFailures",st.mc_null_failures,64);
+    e->setProperty("OwlyMCMaxSwitchUS",st.mc_max_switch_us,64);
+#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
+    e->setProperty("OwlyNativeTXMPDUsAMSDU",st.tx_mpdus_amsdu,64);
+    e->setProperty("OwlyNativeTXAMSDUSubframes",st.tx_amsdu_subframes,64);
+    e->setProperty("OwlyNativeTXMPDUsQoS",st.tx_mpdus_qos,64);
+    e->setProperty("OwlyNativeTXMPDUsLegacy",st.tx_mpdus_legacy,64);
+    e->setProperty("OwlyNativeTXRingStalls",st.tx_ring_stalls,64);
+    e->setProperty("OwlyNativeTXBAState",static_cast<unsigned long long>(st.tx_ba_state),32);
+    e->setProperty("OwlyNativeTXBAAMSDU",st.tx_ba_amsdu);
+    e->setProperty("OwlyNativeTXAMSDUFallback",st.tx_amsdu_fallback);
+    e->setProperty("OwlyNativeAWDLHE",st.tx_he_enabled);
+    e->setProperty("OwlyNativeTXPeerMode",static_cast<unsigned long long>(st.tx_peer_mode),32);
+    e->setProperty("OwlyNativeTXPeerMCS",static_cast<unsigned long long>(st.tx_peer_mcs),32);
+    e->setProperty("OwlyNativeTXPeerRateMbps",static_cast<unsigned long long>(st.tx_peer_rate_mbps),32);
+    e->setProperty("OwlyAWDLRxBAWindow",static_cast<unsigned long long>(st.rx_ba_window),32);
+    e->setProperty("OwlyAWDLRxBAHEExt",st.rx_ba_he_ext);
+#endif
+}
+#endif
+
 int RTLAirLink::nativeAwdlSyncRequest(bool isSet,int number,void *data)
 {
 #if defined(OWLY_AWDL_SOFTWARE_SYNC) && OWLY_AWDL_SOFTWARE_SYNC
@@ -2709,7 +2775,9 @@ int RTLAirLink::nativeAwdlSyncRequest(bool isSet,int number,void *data)
         auto *d=static_cast<apple80211_awdl_sync_enabled *>(data);
         if (isSet) {
             if (d->enabled>1) return kIOReturnBadArgument;
-            return (-rtw89_glue_awdl_sync_enable(d->enabled!=0));
+            const int erc=rtw89_glue_awdl_sync_enable(d->enabled!=0);
+            owlyPublishAWDLSync(this);
+            return -erc;
         }
         struct rtw89_glue_awdl_sync_status st={};
         int rc=rtw89_glue_awdl_sync_status(&st);
@@ -2717,49 +2785,18 @@ int RTLAirLink::nativeAwdlSyncRequest(bool isSet,int number,void *data)
         bzero(d,sizeof(*d)); d->version=APPLE80211_VERSION;
         /* Keep the configured session enabled across a connected scan. */
         d->enabled=st.enabled ? 1u : 0u;
-        setProperty("OwlySoftwareAWDLEnabled",st.enabled);
-        setProperty("OwlySoftwareAWDLScanPaused",st.scan_paused);
-        setProperty("OwlySoftwareAWDLActive",st.active);
-        setProperty("OwlySoftwareAWDLTemplate",st.has_template);
-        setProperty("OwlySoftwareAWDLRequested",st.requested);
-        setProperty("OwlySoftwareAWDLHandoffs",st.handed_off,64);
-        setProperty("OwlySoftwareAWDLFailures",st.failed,64);
-#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
-        setProperty("OwlyNativeMIHandoffs",st.native_mi_handed_off,64);
-#endif
-        setProperty("OwlyNativeConfigMask",st.config_mask,32);
-        setProperty("OwlyNativeConfigMasterChannel",st.master_channel,32);
-        setProperty("OwlyNativeConfigSyncRole",st.sync_role,32);
-        setProperty("OwlyNativeConfigPSFPeriodMS",st.psf_period_ms,32);
-        setProperty("OwlyNativeConfigRSSIDrops",st.rejected_rssi,64);
-        setProperty("OwlyMCEnabled",st.mc_enabled);
-        setProperty("OwlyMCVisits",st.mc_visits,64);
-        setProperty("OwlyMCNullFailures",st.mc_null_failures,64);
-        setProperty("OwlyMCMaxSwitchUS",st.mc_max_switch_us,64);
-#if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
-        setProperty("OwlyNativeTXMPDUsAMSDU",st.tx_mpdus_amsdu,64);
-        setProperty("OwlyNativeTXAMSDUSubframes",st.tx_amsdu_subframes,64);
-        setProperty("OwlyNativeTXMPDUsQoS",st.tx_mpdus_qos,64);
-        setProperty("OwlyNativeTXMPDUsLegacy",st.tx_mpdus_legacy,64);
-        setProperty("OwlyNativeTXRingStalls",st.tx_ring_stalls,64);
-        setProperty("OwlyNativeTXBAState",static_cast<unsigned long long>(st.tx_ba_state),32);
-        setProperty("OwlyNativeTXBAAMSDU",st.tx_ba_amsdu);
-        setProperty("OwlyNativeTXAMSDUFallback",st.tx_amsdu_fallback);
-        setProperty("OwlyNativeAWDLHE",st.tx_he_enabled);
-        setProperty("OwlyNativeTXPeerMode",static_cast<unsigned long long>(st.tx_peer_mode),32);
-        setProperty("OwlyNativeTXPeerMCS",static_cast<unsigned long long>(st.tx_peer_mcs),32);
-        setProperty("OwlyNativeTXPeerRateMbps",static_cast<unsigned long long>(st.tx_peer_rate_mbps),32);
-        setProperty("OwlyAWDLRxBAWindow",static_cast<unsigned long long>(st.rx_ba_window),32);
-        setProperty("OwlyAWDLRxBAHEExt",st.rx_ba_he_ext);
-#endif
+        owlyPublishAWDLSync(this);
         return kIOReturnSuccess;
     }
     if (number==APPLE80211_IOC_AWDL_SYNC_FRAME_TEMPLATE) {
         static_assert(sizeof(apple80211_awdl_sync_frame_template)==16,"SET151 ABI");
         if (!isSet) return kIOReturnUnsupported;
         auto *d=static_cast<apple80211_awdl_sync_frame_template *>(data);
-        if (!d->payload_len && !d->payload)
-            return (-rtw89_glue_awdl_sync_template(nullptr,0));
+        if (!d->payload_len && !d->payload) {
+            const int trc=rtw89_glue_awdl_sync_template(nullptr,0);
+            owlyPublishAWDLSync(this);
+            return -trc;
+        }
         if (!d->payload || !d->payload_len || d->payload_len>1826)
             return kIOReturnBadArgument;
         /* Same trusted in-kernel pointer contract as the Apple family/upstream
@@ -2770,7 +2807,9 @@ int RTLAirLink::nativeAwdlSyncRequest(bool isSet,int number,void *data)
         Scratch snapshot(d->payload_len);
         if (!snapshot.p) return kIOReturnNoMemory;
         memcpy(snapshot.p,d->payload,d->payload_len);
-        return -rtw89_glue_awdl_sync_template(snapshot.bytes(),d->payload_len);
+        const int trc=rtw89_glue_awdl_sync_template(snapshot.bytes(),d->payload_len);
+        owlyPublishAWDLSync(this);
+        return -trc;
     }
     if (number==APPLE80211_IOC_AWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE) {
         static_assert(sizeof(owly_cfg_sequence)==400,"GET129 Legacy ABI");

@@ -789,7 +789,9 @@ int rtw89_cam_init(struct rtw89_dev *rtwdev, struct rtw89_vif_link *rtwvif_link)
 	}
 
 #if defined(RTW89_MACOS) && defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
-	if (rtwdev->chip->chip_id == RTL8852B) {
+	if (rtwdev->chip->chip_id == RTL8852B ||
+	    rtwdev->chip->chip_id == RTL8852BT ||
+	    rtwdev->chip->chip_id == RTL8852C) {
 		const struct ieee80211_vif *vif = rtwvif_link_to_vif(rtwvif_link);
 
 		/* Place the auxiliary AWDL NO_LINK catch-all entry after

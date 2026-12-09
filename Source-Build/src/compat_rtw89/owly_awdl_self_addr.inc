@@ -22,7 +22,10 @@ int rtw89_compat_awdl_self_addr(struct ieee80211_vif *vif,const u8 *addr,bool fo
     lockdep_assert_wiphy(rtwdev->hw->wiphy);
     link=rtw89_get_designated_link(rtwvif);
     if(!link || !link->addr_cam.valid)return -ENETDOWN;
-    if(rtwdev->chip->chip_id!=RTL8852B)return -EOPNOTSUPP;
+    /* RTL8852B, RTL8852BT, and RTL8852C all expose AX dual-chanctx support
+     * (support_chanctx_num == 2) and share rtw89_fw_h2c_cam() ROLE_INFO_CHANGE. */
+    if(rtwdev->chip->chip_id!=RTL8852B && rtwdev->chip->chip_id!=RTL8852BT &&
+       rtwdev->chip->chip_id!=RTL8852C)return -EOPNOTSUPP;
     if(vif->p2p || vif->type!=NL80211_IFTYPE_STATION || vif->cfg.assoc ||
        link->net_type!=RTW89_NET_TYPE_NO_LINK || rtwdev->scanning)return -EBUSY;
     if(!force && ether_addr_equal(link->mac_addr,addr))return 0;

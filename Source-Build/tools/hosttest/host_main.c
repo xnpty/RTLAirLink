@@ -1353,7 +1353,9 @@ static int test_keep(void)
                    (unsigned)st.mc_slots, (unsigned long long)st.mc_null_failures,
                    (unsigned long long)st.mc_max_switch_us);
             EXPECT(st.mc_visits >= base + 2 && st.handed_off > 0 && st.channel == 6);
-            EXPECT(st.mc_slots == 0x0101 && !st.failed);
+            /* Fresh sync enable runs the 3 s 4-slot discovery boost (0x1111),
+             * decaying to the 2-slot idle schedule (0x0101) once expired. */
+            EXPECT((st.mc_slots == 0x1111 || st.mc_slots == 0x0101) && !st.failed);
             EXPECT(sta_tx_test() == 0);
             EXPECT(link_state() == RTW89_GLUE_LINK_CONNECTED);
             EXPECT(rtw89_glue_awdl_sync_enable(false) == 0);

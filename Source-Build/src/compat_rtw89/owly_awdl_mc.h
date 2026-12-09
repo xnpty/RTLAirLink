@@ -22,6 +22,9 @@
  * RTL8852BE); this is the floor. */
 #define OWLY_MC_LEAD_US 3000u
 #define OWLY_MC_LEAD_MAX_US 25000u
+#define OWLY_MC_DISCOVERY_SLOTS 4u
+#define OWLY_MC_INTERACTIVE_SLOTS 8u
+#define OWLY_MC_BULK_SLOTS 14u
 
 /* Interleaved order: alternate visits so the access point never waits
  * more than one slot (64 TU) for us while we stay at or under 8 slots. */
@@ -37,13 +40,39 @@ static const uint8_t owly_mc_busy_order[16] = {0, 1, 2, 3, 4, 5, 6, 8,
 
 /* Choose the slots to spend on the social channel.
  * peer_slots: slots in which the followed peers are on the social channel,
- * 0 when no peer schedule is known (then every slot qualifies).
- * peers: number of AWDL peers heard recently; busy: AWDL data in flight. */
-static inline uint16_t owly_mc_pick_slots(uint16_t peer_slots, unsigned peers,
-                                          bool busy)
+ *   0 when no peer schedule is known (then every slot qualifies).
+ * peers: number of AWDL peers heard recently.
+ * busy: unicast AWDL data active (interactive Continuity / Clipboard).
+ * bulk: sustained high-volume AWDL transfer (AirDrop / Mirroring).
+ * discovering: active discovery boost (fresh sync enable or queued mDNS/MI).
+ * max_slots: hard ceiling (0 = default 14; e.g. 8 via -owlymc8 / owlymcslots=8).
+ *
+ * Interactive unicast stays interleaved at <=8 slots (0x5555, max 65 ms AP/AWDL
+ * wait) so latency-sensitive Universal Clipboard / Handoff never hit 458 ms
+ * AP-blackout stalls; sustained bulk transfers escalate to contiguous two-burst
+ * slots (up to 14/16, 0x7F7F) unless capped <=8 by max_slots. */
+static inline uint16_t owly_mc_pick_slots_ex(uint16_t peer_slots, unsigned peers,
+                                             bool busy, bool bulk,
+                                             bool discovering, unsigned max_slots)
 {
-    const unsigned cap = busy ? 14u : peers ? 6u : 2u;
-    const uint8_t *order = busy ? owly_mc_busy_order : owly_mc_order;
+    unsigned cap;
+    if (!max_slots || max_slots > OWLY_MC_BULK_SLOTS)
+        max_slots = OWLY_MC_BULK_SLOTS;
+    if (max_slots < 2u)
+        max_slots = 2u;
+    if (busy && bulk)
+        cap = max_slots;
+    else if (busy)
+        cap = max_slots < OWLY_MC_INTERACTIVE_SLOTS ? max_slots : OWLY_MC_INTERACTIVE_SLOTS;
+    else if (peers)
+        cap = max_slots < 6u ? max_slots : 6u;
+    else if (discovering)
+        cap = max_slots < OWLY_MC_DISCOVERY_SLOTS ? max_slots : OWLY_MC_DISCOVERY_SLOTS;
+    else
+        cap = 2u;
+    const uint8_t *order = (busy && bulk && cap > OWLY_MC_INTERACTIVE_SLOTS)
+                               ? owly_mc_busy_order
+                               : owly_mc_order;
     /* Apple needs a channel in slot 0 to use the sequence. Reserve the
      * radio there, then use the remaining budget to overlap peers. */
     uint16_t chosen = 1u;
@@ -58,6 +87,13 @@ static inline uint16_t owly_mc_pick_slots(uint16_t peer_slots, unsigned peers,
         }
     }
     return chosen;
+}
+
+/* Legacy 3-argument helper preserved for existing callers/tests. */
+static inline uint16_t owly_mc_pick_slots(uint16_t peer_slots, unsigned peers,
+                                          bool busy)
+{
+    return owly_mc_pick_slots_ex(peer_slots, peers, busy, busy, false, OWLY_MC_BULK_SLOTS);
 }
 
 /* Where we are in the 16-slot sequence. sequence/phase_us describe the

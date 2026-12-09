@@ -1,6 +1,6 @@
 # Bundled Support Kexts & Tools
 
-`RTLAirLink-v1.0.0-x86_64.zip` is a self-contained, standalone release package that bundles all Tahoe-verified macOS compatibility kexts and `ocvalidate` directly so installation works in one step and completely offline:
+`RTLAirLink-v1.1.0-x86_64.zip` is a self-contained, standalone release package that bundles all Tahoe-verified macOS compatibility kexts and `ocvalidate` directly so installation works in one step and completely offline:
 
 - `Kexts/Lilu.kext` (1.7.3, Acidanthera)
 - `Kexts/IOSkywalkFamily.kext` (1.0 / v1.2.0, OCLP legacy Wi-Fi stack)

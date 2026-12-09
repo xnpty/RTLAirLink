@@ -51,6 +51,8 @@ static void expire(struct owly_native_link *s,uint64_t now) {
         memset(s->peers,0,sizeof(s->peers));s->tx_expired+=s->count;s->head=s->count=0;
         memset(s->queue_used,0,sizeof(s->queue_used));
         s->last_unicast_activity_us=0;
+        s->bulk_window_us=0;s->last_bulk_us=0;
+        s->bulk_window_bytes=0;s->bulk_window_frames=0;
         s->preferred_us=now;
         s->pause_started_us=s->tx_paused ? now : 0;
         ++s->generation;
@@ -75,6 +77,8 @@ void owly_link_reconcile(struct owly_native_link *s,bool active,const uint8_t lo
         memset(s->peers,0,sizeof(s->peers));s->tx_expired+=s->count;s->head=s->count=0;
         memset(s->queue_used,0,sizeof(s->queue_used));
         s->last_unicast_activity_us=0;
+        s->bulk_window_us=0;s->last_bulk_us=0;
+        s->bulk_window_bytes=0;s->bulk_window_frames=0;
         memset(s->preferred,0,6);s->preferred_us=0;++s->generation;
         s->tx_paused=false;s->pause_started_us=0;
     }
@@ -583,6 +587,31 @@ bool owly_link_window(struct owly_native_link *s,uint64_t now,struct owly_link_w
         out->until_next_tu=(uint16_t)((OWLY_LINK_AW_US-now%OWLY_LINK_AW_US+1023u)/1024u);
     }return true;
 }
+#define OWLY_LINK_BULK_WINDOW_US 1000000ull
+#define OWLY_LINK_BULK_BYTES     32768u
+#define OWLY_LINK_BULK_FRAMES    32u
+#define OWLY_LINK_BULK_HOLD_US   3000000ull
+
+static void note_unicast_traffic(struct owly_native_link *s, size_t bytes, uint64_t now)
+{
+    s->last_unicast_activity_us = now;
+    if (!s->bulk_window_us || now < s->bulk_window_us ||
+        now - s->bulk_window_us > OWLY_LINK_BULK_WINDOW_US) {
+        s->bulk_window_us = now;
+        s->bulk_window_bytes = 0;
+        s->bulk_window_frames = 0;
+    }
+    if (bytes > UINT32_MAX - s->bulk_window_bytes)
+        s->bulk_window_bytes = UINT32_MAX;
+    else
+        s->bulk_window_bytes += (uint32_t)bytes;
+    if (s->bulk_window_frames < UINT16_MAX)
+        ++s->bulk_window_frames;
+    if (s->bulk_window_bytes >= OWLY_LINK_BULK_BYTES ||
+        s->bulk_window_frames >= OWLY_LINK_BULK_FRAMES)
+        s->last_bulk_us = now;
+}
+
 enum owly_link_ipv6_result owly_link_admit_ipv6(
     struct owly_native_link *s,const uint8_t src[6],const uint8_t dst[6],
     const uint8_t *ip,size_t n,uint64_t now)
@@ -594,7 +623,7 @@ enum owly_link_ipv6_result owly_link_admit_ipv6(
     struct owly_link_peer *p=find(s,src);
     if(!s->active || !now || current-now>OWLY_LINK_PEER_TTL_US)
         result=OWLY_LINK_IPV6_INACTIVE;
-    else if(!(dst[0]&1u) && (!s->sync_enabled || s->tx_paused))
+    else if(!(dst[0]&1u) && !s->sync_enabled)
         result=OWLY_LINK_IPV6_INACTIVE;
     else if(!p || !fresh(p,current))
         result=OWLY_LINK_IPV6_NO_PEER;
@@ -604,7 +633,7 @@ enum owly_link_ipv6_result owly_link_admit_ipv6(
             !(dst[0]==0x33 && dst[1]==0x33 && ip[24]==0xff && !memcmp(dst+2,ip+36,4)))
         result=OWLY_LINK_IPV6_BAD_DEST;
     if(result==OWLY_LINK_IPV6_ACCEPTED) {
-        if(!(dst[0]&1u))s->last_unicast_activity_us=current;
+        if(!(dst[0]&1u))note_unicast_traffic(s,n,current);
         if(now>p->last_data_rx_us)p->last_data_rx_us=now;
         ++s->data_rx_admitted;
     }
@@ -691,7 +720,7 @@ int owly_link_enqueue(struct owly_native_link *s,const uint8_t *eth,size_t n,uin
     f->length=(uint16_t)size;f->queued_us=now;f->pause_credit_us=0;f->generation=s->generation;
     s->queue_order[(s->head+s->count)%OWLY_LINK_QUEUE]=(uint16_t)at;
     ++s->count;++s->tx_enqueued;
-    if(f->kind==OWLY_LINK_TX_UNICAST)s->last_unicast_activity_us=now;
+    if(f->kind==OWLY_LINK_TX_UNICAST)note_unicast_traffic(s,size,now);
     return 0;
 }
 bool owly_link_data_busy(const struct owly_native_link *s,uint64_t now)
@@ -705,6 +734,13 @@ bool owly_link_data_busy(const struct owly_native_link *s,uint64_t now)
            now-f->queued_us<=OWLY_LINK_TX_TTL_US+OWLY_LINK_SCAN_CREDIT_US)return true;
     }
     return false;
+}
+bool owly_link_data_bulk(const struct owly_native_link *s,uint64_t now)
+{
+    if(!s || !s->active || !s->sync_enabled)return false;
+    if(s->last_bulk_us && now>=s->last_bulk_us &&
+       now-s->last_bulk_us<=OWLY_LINK_BULK_HOLD_US)return true;
+    return s->count>=8u && owly_link_data_busy(s,now);
 }
 static bool can_send(struct owly_native_link *s,const uint8_t destination[6],uint64_t now,
                      enum owly_link_tx_kind kind) {

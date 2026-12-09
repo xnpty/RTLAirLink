@@ -10463,7 +10463,10 @@ static int rtw89_hw_scan_complete_cb(struct rtw89_dev *rtwdev, void *data)
 	 * clears scanning and before traffic resumes.
 	 */
 	if (rtwvif_link->mac_idx == RTW89_MAC_0 &&
-	    rtwdev->chip->chip_id == RTL8852B && rtwdev->hal.owly_awdl_scc_rx)
+	    (rtwdev->chip->chip_id == RTL8852B ||
+	     rtwdev->chip->chip_id == RTL8852BT ||
+	     rtwdev->chip->chip_id == RTL8852C) &&
+	    rtwdev->hal.owly_awdl_scc_rx)
 		rtw89_mac_set_rx_fltr(rtwdev, rtwvif_link->mac_idx,
 				      rtwdev->hal.rx_fltr);
 #endif

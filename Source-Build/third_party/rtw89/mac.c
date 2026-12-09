@@ -2684,7 +2684,10 @@ static u32 rtw89_mac_awdl_rx_fltr(struct rtw89_dev *rtwdev, u8 mac_idx, u32 rx_f
 	 * both group classes while AWDL is active. The software RX
 	 * path checks the AWDL BSSID, observed peer and IPv6 destination.
 	 */
-	if (mac_idx == RTW89_MAC_0 && rtwdev->chip->chip_id == RTL8852B &&
+	if (mac_idx == RTW89_MAC_0 &&
+	    (rtwdev->chip->chip_id == RTL8852B ||
+	     rtwdev->chip->chip_id == RTL8852BT ||
+	     rtwdev->chip->chip_id == RTL8852C) &&
 	    rtwdev->hal.owly_awdl_scc_rx) {
 		rx_fltr &= ~(B_AX_A_A1_MATCH |
 			     B_AX_A_UC_CAM_MATCH | B_AX_A_BC_CAM_MATCH |

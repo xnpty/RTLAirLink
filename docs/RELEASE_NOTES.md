@@ -1,8 +1,25 @@
-# RTLAirLink v1.0.0
+# RTLAirLink v1.1.0
 
 **Standalone native Wi-Fi (`rtw89`) & complete Apple Continuity driver suite for Realtek PCIe Wi-Fi on macOS Tahoe (`x86_64`).**
 
 Research, architecture, and implementation by Anh Tài (`xnpty`) in RTLAirLink / Owly — an all-in-one, self-contained macOS Wi-Fi & Continuity driver suite with no separate Wi-Fi driver required. [Credits and open-source provenance](../CREDITS.md)
+
+## What's New in v1.1.0
+
+- **Full RTL8852CE (`10ec:c852`) & RTL8852BTE (`10ec:b520`) AX AWDL / HE-SU Unlock (Calling Community & FranciumOS Testers!):**
+  - Opened **all 11** AX dual-`chanctx` AWDL gates cleanly to `RTL8852B || RTL8852BT || RTL8852C` (self-address CAM, peer RX BlockAck CAM including `RTW89_BACAM_V0_EXT` on 8852C, auxiliary BSSID CAM & readiness, AX SCC RX filter & scan-complete restore, high Address CAM placement, TXWD port/rate/sequence preservation, TXWD diagnostics, and immediate AWDL data RX release) — automatically enabling RTL8852CE's `448 KB` SRAM `256`-MPDU burst budget and `7,800 B` (5-subframe) A-MSDU scaling.
+  - Fixed `-95` (`-EOPNOTSUPP`) join abort on cards without self-address CAM (`owly_awdl_idle.inc`, adapted from `FranciumOS-org/AirPort_RTW89` v0.8.0).
+- **Bluetooth/Wi-Fi Coex Silent Scoreboard Fix (`-rtw89btstrict` opt-out):**
+  - Treats an all-zero macOS Bluetooth scoreboard as silent/idle-on instead of BT-off (`third_party/rtw89/coex.c`, `RTLAirLink.cpp`) so hardware PTA stops parking the antenna on `WONLY` (`gnt_bt = 0`) and dropping Continuity BLE links (adapted from `AirPort_RTW89` PR #26).
+- **Auto-Join After S3 Wake & Wi-Fi Off/On ([#3](https://github.com/xnpty/RTLAirLink/issues/3)):**
+  - Posts 248-byte `APPLE80211_M_DRIVER_AVAILABLE` (`0x37`) across boot, `CARD_CAPABILITIES` GET, `backEnable(true)`, `wakeRadio()`, and `POWER` ON so `airportd`'s `isDriverAvailable` never stalls at `0` (`error 37 'driver not available'`).
+- **LPS + AWDL Coexistence, Adaptive Low-Latency Multichannel & Tahoe `26.7.3` Hardening ([#2](https://github.com/xnpty/RTLAirLink/issues/2)):**
+  - Wired missing scalar `APPLE80211_IOC_POWERSAVE` in `backIoctl()`, cleared Port 0 LPS cleanly before `add_interface()` creates Port 1 AWDL and at the start of `mlme_teardown()`.
+  - Added `owly_link_data_bulk()` & `owly_mc_pick_slots_ex()`: interactive Continuity/Universal Clipboard exchanges stay in **8/16 interleaved slots (`0x5555`)**, sustained AirDrop escalates to **14/16 (`0x7F7F`)**, fresh sync enable gets a **3 s 4/16 discovery boost (`0x1111`)**, plus `-owlymc8` / `owlymcslots=2..14` boot-args.
+  - Hardened `OwlyBT5Patch` Rules 12–13 fail-closed checks with cross-segment `__TEXT -> __DATA` RIP-relative displacements and non-spammy `IOLog` reporting (`0x3fff` on `25G241`, core Rules 1–9 `0x1ff` confirmed on `25G342`).
+- **AWDL RX / MC / `SET 129`, Tahoe `26.7.1`/`26.7.3` Compatibility & Bridge ABI Diagnostics (adapted from `AirPort_RTW89` v0.8.0 PRs #25/#27/#28):**
+  - Admits already-received unicast IPv6 AWDL frames even when `tx_paused` is set during multichannel leave; accepts sparse/mixed `SET 129` social channel sequences; enables multichannel AWDL on 2.4 GHz ch-6 APs (`home = true` when idle, follows peers to 5 GHz ch 149/44) and tracks peers heard on the AP's own social channel (`ap_peer_ch`).
+  - Accepts both `VIRTUAL_IF_CREATE`/`DELETE` version `0` (`26.7.3`) and `1` (`26.7.1`), accepts inline WPA2 associate passphrase (`kHostCipherPassphrase = 10`), refreshes `OwlySoftwareAWDL*`/`OwlyMC*`/`OwlyNativeTX*` ioreg properties on `SET 117`/`SET 151`, logs refused sync template TLVs, and adds `OwlyEB1FrontendUUIDExpected/Actual/Match/ABIFallback` + bounded `__TEXT` ABI fallback (`RTW89 Front API = 11`) in `RTLAirBridge.kext`.
 
 ## Live Hardware Demo (v1.0.0)
 
@@ -10,7 +27,7 @@ Research, architecture, and implementation by Anh Tài (`xnpty`) in RTLAirLink /
 
 *Unedited 30-second live capture on macOS Tahoe 26.7.1 (`25G241`) + Realtek RTL8852BE: System Information (`RTLAirLink 1.0.0`, `802.11 a/b/g/n/ac/ax`, `Wake On Wireless`, `AirDrop`, `Auto Unlock`), 269 MB AirDrop, 5 GHz WPA3 Personal Hotspot, and Continuity Camera.* — [Download / watch 720p 30 fps MP4 (H.264, 2.0 MB)](https://raw.githubusercontent.com/xnpty/RTLAirLink/main/docs/media/demo-v1.0.0.mp4)
 
-## What's New in v1.0.0
+## Highlights Carried from v1.0.0
 
 - **Zero-DELBA Dot-Slot (`.`) TX Discipline & 7-Part AirDrop Hardening:**
   - Fixed dot-slot (`.`) unicast TX bleedover in `shared_slot_open()` (`owly_native_link.c`) so stale tail ACKs from an ending open slot can no longer reopen TX into an off-channel `.` slot — eliminating peer `DELBA`, `device_done=0` losses, and QUIC blackholes on partial-slot AC routers (jumping from `4.15–13.98 MB/s` to **`60.14–60.84 MB/s`** with **`0` PTO · `0` DELBA · `0` blackhole**).
@@ -51,9 +68,10 @@ Research, architecture, and implementation by Anh Tài (`xnpty`) in RTLAirLink /
 
 ## Supported Realtek PCIe Cards
 
-**RTL8852BE** (Wi-Fi 6) is tested and verified on real hardware; drivers and firmware for other `rtw89` cards are bundled but remain untested:
+**RTL8852BE** (Wi-Fi 6) is tested and verified on real hardware. **RTL8852BTE** (`10ec:b520`) and **RTL8852CE** (`10ec:c852`) now have the complete 11-gate native AX HE-SU AWDL, RX/TX BlockAck, CAM, and Continuity stack unlocked and welcome community hardware testing:
 
 - **RTL8852BE** (`10ec:b852`, `10ec:b85b`): **Tested & Verified** end-to-end on macOS Tahoe 26.7.1 (`25G241`) — Wi-Fi 6, HE-SU AirDrop, 5 GHz WPA3 Instant Hotspot, S3 Sleep/Wake, and Apple Continuity.
-- **RTL8852BTE** (`10ec:b520`), **RTL8852CE** (`10ec:c852`), **RTL8851BE** (`10ec:b851`), **RTL8852AE** (`10ec:8852`, `10ec:a85a`), **RTL8922AE** (`10ec:8922`, `10ec:892b`), **RTL8922DE** (`10ec:892d`, `10ec:882d`, `10ec:895d`): **Driver & firmware bundled — untested on real hardware** (AWDL requires dual hardware channel contexts and is pending real-hardware verification on other dual-`chanctx` cards).
+- **RTL8852BTE** (`10ec:b520`) & **RTL8852CE** (`10ec:c852`): **Full Wi-Fi + Native AX HE-SU AWDL Unlocked — Testers Wanted** (please test and share `sudo rtlairlinkctl status` / `log` and AirDrop results via GitHub Issues!).
+- **RTL8851BE** (`10ec:b851`), **RTL8852AE** (`10ec:8852`, `10ec:a85a`), **RTL8922AE** (`10ec:8922`, `10ec:892b`), **RTL8922DE** (`10ec:892d`, `10ec:882d`, `10ec:895d`): **Driver & firmware bundled — untested on real hardware**.
 
 [Verification details](STATUS.md) · [Installation guide](INSTALL.md) · [Hướng dẫn tiếng Việt](../README_VI.md)

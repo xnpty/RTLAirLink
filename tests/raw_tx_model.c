@@ -34,7 +34,10 @@ enum mac80211_rate_control_flags { TEST_RATE_FLAGS_DUMMY=0 };
 #define RTW89_HW_RATE_CCK1 0
 #define RTW89_HW_RATE_OFDM6 4
 #define RTW89_CHIP_BE 1
+#define RTL8852A 1
 #define RTL8852B 2
+#define RTL8852BT 3
+#define RTL8852C 4
 #define ETH_ALEN 6
 #define IEEE80211_FTYPE_DATA 8
 #define IEEE80211_STYPE_QOS_DATA 0x80
@@ -256,6 +259,26 @@ static void test_awdl_rate_policy(struct ieee80211_channel *ch)
  s.bytes[0]=0xd0;
  CHECK(owly_sync_submit(ch,s.bytes,s.len,false)==0);
  CHECK(last_desc.use_rate && last_desc.dis_data_fb && last_mapping==IEEE80211_AC_VO && last_desc.port==link.port);
+
+ /* Verify RTL8852BT and RTL8852C share the AX AWDL port + RA policy while
+  * non-dual-chanctx RTL8852A remains gated off. */
+ {
+  static const struct test_chip chip_bt={.chip_id=RTL8852BT};
+  static const struct test_chip chip_c={.chip_id=RTL8852C};
+  static const struct test_chip chip_a={.chip_id=RTL8852A};
+  const struct test_chip *saved=dev.chip;
+  s.bytes[0]=IEEE80211_FTYPE_DATA;
+  dev.chip=&chip_bt;
+  CHECK(owly_sync_submit(ch,s.bytes,s.len,true)==0);
+  CHECK(!last_desc.use_rate && !last_desc.dis_data_fb && last_desc.port==link.port);
+  dev.chip=&chip_c;
+  CHECK(owly_sync_submit(ch,s.bytes,s.len,true)==0);
+  CHECK(!last_desc.use_rate && !last_desc.dis_data_fb && last_desc.port==link.port);
+  dev.chip=&chip_a;
+  CHECK(owly_sync_submit(ch,s.bytes,s.len,true)==0);
+  CHECK(last_desc.use_rate && last_desc.dis_data_fb && last_desc.port==0);
+  dev.chip=saved;
+ }
 }
 #endif
 

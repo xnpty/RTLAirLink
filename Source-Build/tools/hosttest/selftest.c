@@ -751,6 +751,7 @@ int rtw89_selftest(void);
 
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
 #include "owly_awdl_mc.h"
+#include "owly_native_config.h"
 #include "owly_native_link.h"
 /* ---- multichannel AWDL slot policy (owly_awdl_mc.h) ---- */
 static void test_owly_mc(void)
@@ -764,6 +765,18 @@ static void test_owly_mc(void)
      * leaving slots 7 and 15 for the AP (~524 ms check interval, 4 switches/s). */
     CHECK(owly_mc_pick_slots(0xffff, 1, true) == 0x7f7f);
     CHECK(__builtin_popcount(owly_mc_pick_slots(0xffff, 1, true)) == 14);
+    /* Active discovery boost with no peers yet: 4 interleaved slots (0 8 4 12). */
+    CHECK(owly_mc_pick_slots_ex(0, 0, false, false, true, 0) == 0x1111);
+    /* Interactive unicast (Universal Clipboard / Continuity, busy && !bulk):
+     * stays interleaved at 8 slots (0x5555, max 65 ms AP/AWDL wait). */
+    CHECK(owly_mc_pick_slots_ex(0xffff, 1, true, false, false, 0) == 0x5555);
+    CHECK(__builtin_popcount(owly_mc_pick_slots_ex(0xffff, 1, true, false, false, 0)) == 8);
+    /* Bulk transfer escalates to 14 contiguous slots by default, or stays
+     * interleaved at 8 slots when capped via -owlymc8 / owlymcslots=8. */
+    CHECK(owly_mc_pick_slots_ex(0xffff, 1, true, true, false, 0) == 0x7f7f);
+    CHECK(owly_mc_pick_slots_ex(0xffff, 1, true, true, false, 8) == 0x5555);
+    CHECK(__builtin_popcount(owly_mc_pick_slots_ex(0xffff, 1, true, true, false, 12)) == 12);
+    CHECK(owly_mc_pick_slots_ex(0xffff, 1, true, true, false, 1) == 0x0101);
     /* Sparse peer schedule while busy still overlaps only peer slots (+ slot 0). */
     CHECK(owly_mc_pick_slots(0x00ff, 1, true) == 0x00ff);
     CHECK(owly_mc_pick_slots(0xfeff, 1, true) == 0x7eff);
@@ -812,6 +825,89 @@ static void test_owly_mc(void)
     CHECK(seq == (uint16_t)((1000000 + 5 * OWLY_LINK_AW_US + 77) / OWLY_LINK_AW_US));
     CHECK(phase == (uint32_t)((1000000 + 5 * OWLY_LINK_AW_US + 77) % OWLY_LINK_AW_US));
     CHECK(slots == 0 && peers == 0);
+
+    /* Interactive vs bulk classification (owly_link_data_bulk):
+     * small unicast clipboard bursts stay interactive (!bulk), while >=32 KB
+     * within 1 s escalates to bulk and decays after the 3 s hold while busy
+     * continues holding for 15 s. */
+    {
+        static const uint8_t peer_mac[6] = {0x02, 9, 8, 7, 6, 5};
+        static uint8_t ip6[1280];
+        memset(ip6, 0, sizeof(ip6));
+        ip6[0] = 0x60;
+        ip6[4] = (uint8_t)((sizeof(ip6) - 40u) >> 8);
+        ip6[5] = (uint8_t)((sizeof(ip6) - 40u) & 0xffu);
+        ip6[6] = 17;
+        ip6[7] = 64;
+        ip6[8] = 0xfe; ip6[9] = 0x80; ip6[23] = 2;
+        ip6[24] = 0xfe; ip6[25] = 0x80; ip6[39] = 1;
+        owly_link_reset(&link);
+        owly_link_reconcile(&link, true, local, 149, 2000000);
+        link.sync_enabled = true;
+        link.peers[0].used = true;
+        memcpy(link.peers[0].mac, peer_mac, 6);
+        link.peers[0].channel = 149;
+        link.peers[0].last_rx_us = 2000000;
+        /* Unicast IPv6 RX already received off the air must still be admitted if
+         * a multichannel leave pauses TX before BA release / workqueue runs. */
+        owly_link_set_tx_paused(&link, true, 2000000);
+        CHECK(owly_link_admit_ipv6(&link, peer_mac, local, ip6, sizeof(ip6),
+                                   2005000) == OWLY_LINK_IPV6_ACCEPTED);
+        link.sync_enabled = false;
+        CHECK(owly_link_admit_ipv6(&link, peer_mac, local, ip6, sizeof(ip6),
+                                   2006000) == OWLY_LINK_IPV6_INACTIVE);
+        link.sync_enabled = true;
+        owly_link_set_tx_paused(&link, false, 2007000);
+        /* Reset traffic counters for interactive vs bulk test below. */
+        owly_link_reset(&link);
+        owly_link_reconcile(&link, true, local, 149, 2000000);
+        link.sync_enabled = true;
+        link.peers[0].used = true;
+        memcpy(link.peers[0].mac, peer_mac, 6);
+        link.peers[0].channel = 149;
+        link.peers[0].last_rx_us = 2000000;
+        /* 4 small unicast packets (~5 KB): busy=true, bulk=false. */
+        for (unsigned i = 0; i < 4u; ++i) {
+            CHECK(owly_link_admit_ipv6(&link, peer_mac, local, ip6, sizeof(ip6),
+                                       2000000 + i * 10000u) == OWLY_LINK_IPV6_ACCEPTED);
+        }
+        CHECK(owly_link_data_busy(&link, 2050000));
+        CHECK(!owly_link_data_bulk(&link, 2050000));
+        /* Sustained 32+ KB burst within 1 s escalates to bulk=true. */
+        for (unsigned i = 4u; i < 28u; ++i) {
+            CHECK(owly_link_admit_ipv6(&link, peer_mac, local, ip6, sizeof(ip6),
+                                       2000000 + i * 10000u) == OWLY_LINK_IPV6_ACCEPTED);
+        }
+        CHECK(owly_link_data_bulk(&link, 2300000));
+        /* After 3 s bulk hold expires, drops back to interactive while still busy. */
+        CHECK(owly_link_data_busy(&link, 6000000));
+        CHECK(!owly_link_data_bulk(&link, 6000000));
+    }
+
+    /* SET129 channel sequence accepts Apple's social-6 / sparse sequences while
+     * bound on 149, while still rejecting invalid lengths, channels and tails. */
+    {
+        static struct owly_native_config cfg;
+        static struct owly_cfg_sequence cfg_seq;
+        memset(&cfg, 0, sizeof(cfg));
+        owly_config_sequence(&cfg_seq, 6);
+        CHECK(owly_config_request(&cfg, true, 129, &cfg_seq, local, 149) == 0);
+        cfg_seq.fill = 0;
+        cfg_seq.encoding = 3;
+        cfg_seq.channels[0].channel = 0;
+        cfg_seq.channels[0].flags = 0;
+        cfg_seq.channels[4].channel = 149;
+        cfg_seq.channels[4].flags = 0x492u; /* 80MHz | 5GHz | ACTIVE | 20MHz */
+        CHECK(owly_config_request(&cfg, true, 129, &cfg_seq, local, 149) == 0);
+        cfg_seq.channels[0].flags = 2; /* zero channel must have zero flags */
+        CHECK(owly_config_request(&cfg, true, 129, &cfg_seq, local, 149) != 0);
+        owly_config_sequence(&cfg_seq, 6);
+        cfg_seq.channels[1].channel = 36; /* non-social channel rejected */
+        CHECK(owly_config_request(&cfg, true, 129, &cfg_seq, local, 149) != 0);
+        owly_config_sequence(&cfg_seq, 6);
+        cfg_seq.channels[16].channel = 6; /* tail slot >15 must be zero */
+        CHECK(owly_config_request(&cfg, true, 129, &cfg_seq, local, 149) != 0);
+    }
 }
 #else
 static void test_owly_mc(void) {}

@@ -6,7 +6,7 @@
 
 - **Native macOS Wi-Fi:** Personal (**Open / WPA2 / WPA3 SAE + PMF**), **Enterprise Wi-Fi (`802.1X` / `WPA2-Enterprise` / PEAP / EAP-TLS / EAP-TTLS / eduroam)**, 802.11k/v/r Mesh Roaming, Location Services, and working **S3 Sleep/Wake**.
 - **Apple Continuity:** **Native 802.11ax AirDrop** (measured up to `65.4 MB/s` e2e on RTL8852BE, two-way, router & routerless, `0` PTO / `0` DELBA), **5 GHz WPA3 Instant Hotspot** (even outside iPhone Settings), **Handoff**, **Universal Clipboard**, **Continuity Camera**, **Sidecar**, **Auto Unlock**, and **60 fps iPhone Mirroring**.
-- **Hardware status:** **RTL8852BE** (Wi-Fi 6) is tested and verified on real hardware. Drivers and firmware for other Realtek PCIe `rtw89` cards (`RTL8852BTE`, `RTL8852CE`, `RTL8851BE`, `RTL8852AE`, `RTL8922AE`, `RTL8922DE`) are included but **untested on real hardware** — community testing and logs are welcome.
+- **Hardware status:** **RTL8852BE** (Wi-Fi 6) is tested and verified on real hardware. **RTL8852CE** (Wi-Fi 6E) and **RTL8852BTE** (Wi-Fi 6) now have the **full native 802.11ax HE-SU AWDL / AirDrop / Continuity path unlocked** (including RTL8852CE's `448 KB` SRAM / `7,800 B` A-MSDU scaling and RTL8852BTE's `-95` join fix) — **calling RTL8852CE & RTL8852BTE users (including FranciumOS testers!) to test and share logs**. Drivers and firmware for `RTL8851BE`, `RTL8852AE`, `RTL8922AE`, and `RTL8922DE` are also bundled.
 
 **Research, architecture, and implementation by Anh Tài (`xnpty`) — RTLAirLink / Owly.**
 
@@ -39,7 +39,7 @@ Measured on real hardware (**Realtek RTL8852BE ↔ iPhone 13**, macOS Tahoe 26.7
 | **S3 Sleep & Wake** | **Full S3 Sleep / Wake working** | Clean `KEV_DL_LINK_ON` + fast `150 ms` reconnect + Continuity recovery in `~2 s` |
 | **iPhone Mirroring** | **Smooth 60 fps** | Auto-RTG locks `16/16` AWDL slots (`0xffff`) via `rtlairlink-rtgd` |
 
-## Complete Apple Wireless & Continuity Feature Set (v1.0.0)
+## Complete Apple Wireless & Continuity Feature Set (v1.1.0)
 
 - **100% Standalone Native Wi-Fi & Full Enterprise Wi-Fi Support:** Replaces third-party workarounds with native macOS `en1` + `awdl0` interfaces — System Settings, Control Center Wi-Fi menu, Location Services, **Open / WPA2-Personal / WPA3-Personal (SAE + PMF)**, **full Enterprise Wi-Fi (802.1X / WPA2-Enterprise / SHA-256 802.1X via macOS native `eapolclient`: PEAP, EAP-TLS, EAP-TTLS, eduroam, corporate RADIUS)**, 802.11ax/ac/n, strict regional 5 GHz regulatory compliance (`TR`, `IL`, `JP`, ETSI/CEPT, FCC/APAC), and instant boot-time 802.11d country adoption.
 - **Native 802.11ax HE-SU AirDrop & Zero-DELBA Slot Discipline:** Boots directly into 5 GHz 80 MHz 2×2 HE-SU (`MCS 0–11`, up to `1,200.9 Mbps` PHY) with automatic `AC_BE` 4 ms TXOP burst (`HE EDCA`), HTTP/3 QUIC `180 µs` micro-coalescing (`2.997 / 3.000` A-MSDU packing), strict dot-slot (`.`) TX gating (eliminating peer `DELBA` and QUIC blackholes on partial-slot routers), zero-allocation AWDL RX fast path, `GET 570` HE capability + hardware-safe 128-MPDU RX BlockAck (`EID 159`), and automatic per-peer **HE (Wi-Fi 6) → VHT80 (Wi-Fi 5)** fallback for older Apple devices.
@@ -51,23 +51,23 @@ Measured on real hardware (**Realtek RTL8852BE ↔ iPhone 13**, macOS Tahoe 26.7
 
 ---
 
-## Install v1.0.0 (All-in-One)
+## Install v1.1.0 (All-in-One)
 
 ### One-command Terminal install (recommended)
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-rtlairlink.sh | bash
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-rtlairlink.sh | bash
 ~~~
 
 Include bundled Realtek USB Bluetooth kexts (`BlueToolFixup.kext` + `RealtekBluetoothFirmware.kext` + `-btlfxallowanyaddr` + Bluetooth NVRAM keys):
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-rtlairlink.sh | bash -s -- --with-bluetooth
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-rtlairlink.sh | bash -s -- --with-bluetooth
 ~~~
 
 ### Offline / GUI install
 
-1. Download and extract [RTLAirLink-v1.0.0-x86_64.zip](https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/RTLAirLink-v1.0.0-x86_64.zip).
+1. Download and extract [RTLAirLink-v1.1.0-x86_64.zip](https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/RTLAirLink-v1.1.0-x86_64.zip).
 2. Open `Install-RTLAirLink.command`, verify the target EFI and preview, then enter `y` to back up and install.
 3. Restart macOS.
 
@@ -84,19 +84,19 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-
 
 ## Supported Realtek PCIe Cards
 
-**RTL8852BE** (Wi-Fi 6) is the only card tested and verified on real hardware so far. Drivers and firmware for the other Realtek PCIe `rtw89` cards below are bundled, but remain **untested on real hardware** and need community verification.
+**RTL8852BE** (Wi-Fi 6) is fully verified on real hardware. **RTL8852BTE** (`10ec:b520`) and **RTL8852CE** (`10ec:c852`) now have the **complete native 802.11ax HE-SU AWDL, RX/TX BlockAck, CAM, and Continuity stack unlocked** and are ready for community hardware verification.
 
 | Card Model | PCI IDs (`10ec:xxxx`) | Wi-Fi Standard | Wi-Fi (`en1`) | AirDrop / AWDL (`awdl0`) |
 | --- | --- | --- | --- | --- |
 | **RTL8852BE** | `10ec:b852`, `10ec:b85b` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Tested & Verified** | **Tested & Verified** (HE-SU up to `65.4 MB/s` e2e / `76.2 MB/s` wire, Instant Hotspot, S3 Sleep/Wake, full Continuity) |
-| **RTL8852BTE** | `10ec:b520` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Needs Testing** (driver & FW bundled) | **Needs Hardware Testing** (same `8852B` dual-`chanctx` family; currently gated to `RTL8852B` pending hardware verification) |
-| **RTL8852CE** | `10ec:c852` | Wi-Fi 6E (802.11ax, 2×2, 160 MHz) | **Needs Testing** (driver & FW bundled) | **Needs Hardware Testing** (`chanctx=2`, AX gen; currently gated to `RTL8852B` pending hardware verification) |
+| **RTL8852BTE** | `10ec:b520` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Unlocked — Testers Wanted** (`-95` join fix + BT coex fix) | **Full AX HE-SU AWDL Unlocked — Testers Wanted** (all 11 AX CAM/BA/RX/TX gates open, same dual-`chanctx` class as 8852BE) |
+| **RTL8852CE** | `10ec:c852` | Wi-Fi 6E (802.11ax, 2×2, 160 MHz) | **Unlocked — Testers Wanted** (inline passphrase + BT coex fix) | **Full AX HE-SU AWDL Unlocked — Testers Wanted** (all 11 AX CAM/BA/RX/TX gates open; auto-scales to `7,800 B` 5-subframe A-MSDU & `256`-MPDU bursts on `448 KB` SRAM) |
 | **RTL8851BE** | `10ec:b851` | Wi-Fi 6 (802.11ax, 1×1, 80 MHz) | **Needs Testing** (driver & FW bundled) | **Hardware Limitation** (no dual hardware channel context, `chanctx=0`) |
 | **RTL8852AE** | `10ec:8852`, `10ec:a85a` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Needs Testing** (driver & FW bundled) | **Hardware Limitation** (firmware lacks dual channel context / beacon filtering, `chanctx=1`) |
 | **RTL8922AE** | `10ec:8922`, `10ec:892b` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Needs Testing** (driver & FW bundled) | **Needs Hardware Testing** (Wi-Fi 7 `BE` gen; pending real-hardware bringup & verification) |
 | **RTL8922DE** | `10ec:892d`, `10ec:882d`, `10ec:895d` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Needs Testing** (driver & FW bundled) | **Needs Hardware Testing** (Wi-Fi 7 `BE` gen; pending real-hardware bringup & verification) |
 
-> **Community testing welcome:** Every card above has its PCI ID matched and its `rtw89` driver + firmware bundled out of the box. If you own an `RTL8852BTE`, `RTL8852CE`, `RTL8851BE`, `RTL8852AE`, `RTL8922AE`, or `RTL8922DE`, please test and open an issue with your `rtlairlinkctl status` / `log` output so we can verify and unlock additional models.
+> **Calling RTL8852CE & RTL8852BTE testers (including FranciumOS users!):** Both cards now share RTLAirLink's complete 802.11ax HE-SU AirDrop, S3 Sleep/Wake, 802.11k/v/r roaming, Instant Hotspot, and BT 5.0 Continuity engine (not just basic AWDL CAMs). If you own an `RTL8852CE` or `RTL8852BTE` (or `RTL8851BE`/`8852AE`/`8922AE`/`8922DE`), please open an issue with your `sudo rtlairlinkctl status`, `sudo rtlairlinkctl log`, and AirDrop speed test results!
 
 **Requirements:** macOS Tahoe 26 (`x86_64`, Intel or AMD) with OpenCore and Python 3.9+.
 
@@ -106,14 +106,15 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-
 
 - **Dry-run preview (no EFI writes):**
   ~~~bash
-  curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-rtlairlink.sh | bash -s -- --efi /Volumes/EFI --dry-run
+  curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-rtlairlink.sh | bash -s -- --efi /Volumes/EFI --dry-run
   ~~~
 - **Check loaded kexts after reboot:**
   ~~~bash
   kmutil showloaded --list-only | grep -Ei 'Lilu|IOSkywalkFamily|IO80211FamilyLegacy|AMFIPass|io\.github\.xnpty\.RTLAirLink|BlueToolFixup|RealtekBluetoothFirmware'
   ~~~
 - **Runtime diagnostics & tuning (`rtlairlinkctl`):** `sudo rtlairlinkctl status` · `sudo rtlairlinkctl log` · `awdl-he on|off` · `awdl-coalesce off|0..500` · `awdl-amsdu auto|3|4|5` · `awdl-txop on|off` · `/usr/local/libexec/rtlairlink-rtgd --status`.
-- **Optional opt-out boot-args:** `-rtw89nowpa3` · `-rtw89noroam` · `-rtw89nops` · `-rtlaibt5off` · `-rtlaip2pdnsoff`.
+- **Optional runtime & opt-out boot-args:** `-rtw89nowpa3` · `-rtw89noroam` · `-rtw89nops` · `-rtw89btstrict` · `-owlymc8` / `owlymcslots=2..14` · `-owlynomc` · `-rtlaibt5off` · `-rtlaip2pdnsoff`.
+- **Important — do not load `BroadTek.kext`:** `RTLAirBridge.kext` includes the built-in `OwlyBT5Patch` + `OwlyP2PDNSPatch` engine (`OwlyEB1BT5PatchMask = 0x3fff` on `25G241`; core Rules 1–9 `0x1ff` confirmed working on `25G342`, including onboard AzureWave `13d3:3571`). Loading `BroadTek.kext` alongside `RTLAirBridge.kext` causes conflicting `/usr/sbin/bluetoothd` patches — the installer removes `org.franciumos.BroadTek` automatically.
 - **Recovery:** Every install saves a verified backup under `~/Downloads/RTLAirLink-Backups/`. [Recovery guide](docs/INSTALL.md#recover-the-efi) · [Open an issue](https://github.com/xnpty/RTLAirLink/issues/new)
 
 ## Build from Source

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-# Updated 2026-12-04 for RTLAirLink 1.0.0.
-"""Install or update RTLAirLink 1.0.0 and its required kexts into an OpenCore EFI."""
+# Updated 2026-12-09 for RTLAirLink 1.1.0.
+"""Install or update RTLAirLink 1.1.0 and its required kexts into an OpenCore EFI."""
 import argparse
 from datetime import datetime
 from functools import partial
@@ -20,7 +20,7 @@ import zipfile
 
 from download_dependencies import LOCK, ROOT, dependency_entries, fetch, sha, unpack_bundle
 
-VERSION = '1.0.0'
+VERSION = '1.1.0'
 DRIVER = 'RTLAirLink.kext'
 FRONT = f'{DRIVER}/Contents/PlugIns/RTLAirLinkFront.kext'
 BRIDGE = 'RTLAirBridge.kext'

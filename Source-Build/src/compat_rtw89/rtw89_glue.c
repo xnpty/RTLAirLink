@@ -643,15 +643,20 @@ static struct {
     bool home;      /* the AWDL channel is the AP's own: no visits needed */
     bool off;       /* boot-arg -owlynomc */
     uint8_t channel; /* social channel visited: 6, 44 or 149 (0 = not chosen) */
+    uint8_t max_slots; /* boot-arg cap: 0=default (14), or 2..14 via -owlymc8/owlymcslots= */
     uint16_t slots, root_slots;
     uint64_t visits, null_failures, slow_switches, max_switch_us;
-    uint64_t moved_us, root_us, slot_log_us;
+    uint64_t moved_us, root_us, slot_log_us, discover_until_us, last_kick_us;
     uint32_t switch_avg_us, lead_us;
-    uint64_t peer_log_us;
+    uint64_t peer_log_us, ap_peer_us;
     uint64_t last_off_sig;
-    uint8_t last_follow, last_data_ch;
+    uint8_t last_follow, last_data_ch, ap_peer_ch;
     bool last_rooted;
 } owly_mc;
+static bool owly_mc_social(uint8_t ch)
+{
+    return ch == 6 || ch == 44 || ch == 149;
+}
 static unsigned owly_mc_freq(uint8_t ch)
 {
     return ch == 149 ? 5745u : ch == 44 ? 5220u : 2437u;
@@ -678,6 +683,7 @@ static void owly_mc_leave(void);
 static void owly_mc_end_hook(void);
 static void owly_mc_stop(void);
 static void owly_mc_kick(void);
+static void owly_mc_wake_async(void);
 #if defined(RTW89_MACOS)
 #include <pexpert/pexpert.h>
 #else
@@ -1090,7 +1096,20 @@ int rtw89_glue_probe(const struct rtw89_glue_platform *platform,
     memset(&owly_mc, 0, sizeof(owly_mc));
     {
         char flag[8];
+        int mc_slots = 0;
         owly_mc.off = PE_parse_boot_argn("-owlynomc", flag, sizeof(flag));
+        if (PE_parse_boot_argn("owlymcslots", &mc_slots, sizeof(mc_slots))) {
+            if (mc_slots < 2)
+                mc_slots = 2;
+            else if (mc_slots > (int)OWLY_MC_BULK_SLOTS)
+                mc_slots = (int)OWLY_MC_BULK_SLOTS;
+            owly_mc.max_slots = (uint8_t)mc_slots;
+        } else if (PE_parse_boot_argn("-owlymc8", flag, sizeof(flag))) {
+            owly_mc.max_slots = (uint8_t)OWLY_MC_INTERACTIVE_SLOTS;
+        }
+        if (owly_mc.max_slots)
+            IOLog("OWLY multichannel: max_slots=%u (boot-arg)\n",
+                  (unsigned)owly_mc.max_slots);
     }
     wiphy_delayed_work_init(&owly_mc_work, owly_mc_work_run);
 #endif
@@ -1858,6 +1877,22 @@ static bool owly_abi6_action_to_platform(void *opaque, const uint8_t source[6],
         }
     }
     if(!admitted) {
+#ifdef OWLY_MC_BUILT
+        if (decoded && decoded->complete && decoded->aw_period_tu == 16 &&
+            owly_mc_social(meta->channel) &&
+            meta->rssi <= 0 && meta->rssi >= -127 &&
+            source && !(source[0] & 1u) &&
+            (source[0] | source[1] | source[2] | source[3] | source[4] | source[5])) {
+            spin_lock(&owly_link_lock);
+            if (owly_mc.enabled && !owly_mc.home && !owly_mc.present &&
+                meta->channel != owly_mc.channel &&
+                memcmp(source, owly_link_state.local, 6)) {
+                owly_mc.ap_peer_ch = meta->channel;
+                owly_mc.ap_peer_us = glue_now_us();
+            }
+            spin_unlock(&owly_link_lock);
+        }
+#endif
         static volatile unsigned long rejected_samples;
         const unsigned long count=__sync_add_and_fetch(&rejected_samples,1ul);
         if(count<=8ul || (count&(count-1ul))==0ul)
@@ -1868,6 +1903,9 @@ static bool owly_abi6_action_to_platform(void *opaque, const uint8_t source[6],
                   (unsigned)decoded->aw_period_tu,(unsigned)decoded->master_channel);
         return false;
     }
+#ifdef OWLY_MC_BUILT
+    owly_mc_wake_async();
+#endif
     return glue.plat.native_rx(glue.plat.ctx,1,raw,raw_len,source,raw+4,
                                meta->channel,meta->rssi,meta->received_us);
 #else
@@ -1899,6 +1937,9 @@ static bool owly_abi6_ipv6_to_platform(void *opaque, const uint8_t da[6],
         glue.plat.native_rx(glue.plat.ctx,2,ip6,len,sa,da,
                            meta->channel,meta->rssi,meta->received_us);
     if(!submitted)++meta->ipv6_front_refused;
+#ifdef OWLY_MC_BUILT
+    if(!(da[0]&1u))owly_mc_wake_async();
+#endif
 #if defined(RTW89_MACOS)
     if(!(da[0]&1u))owly_unicast_note(2,ip6,len,result,submitted);
 #endif
@@ -2603,10 +2644,30 @@ void rtw89_glue_test_beacon_loss(void)
 /* How long to wait before each attempt to get the network back, in ms. */
 static const unsigned int glue_rejoin_delay[] = { 150, 500, 1000, 2000, 4000, 8000, 15000, 30000, 60000 };
 
+#if defined(RTW89_AWDL_VIF_STAGE) && RTW89_AWDL_VIF_STAGE
+static struct ieee80211_vif *owly_core04c_vif;
+#endif
+
+static void glue_disable_powersave_locked(void)
+{
+    struct ieee80211_hw *hw;
+    struct rtw89_m80211_local *local;
+
+    if (!glue.up || !glue.vif || !glue.vif->cfg.ps)
+        return;
+    hw = glue_hw();
+    lockdep_assert_wiphy(hw->wiphy);
+    local = hw_to_local(hw);
+    glue.vif->cfg.ps = false;
+    if (local->ops->vif_cfg_changed)
+        local->ops->vif_cfg_changed(hw, glue.vif, BSS_CHANGED_PS);
+}
+
 static void glue_apply_powersave_locked(void)
 {
     struct ieee80211_hw *hw;
     struct rtw89_m80211_local *local;
+    bool awdl_busy = false;
     bool want_ps;
 
     if (!glue.up || !glue.vif)
@@ -2614,7 +2675,15 @@ static void glue_apply_powersave_locked(void)
     hw = glue_hw();
     lockdep_assert_wiphy(hw->wiphy);
     local = hw_to_local(hw);
-    want_ps = glue.powersave && !glue.powersave_off && glue.vif->cfg.assoc;
+#if defined(RTW89_AWDL_VIF_STAGE) && RTW89_AWDL_VIF_STAGE
+    if (owly_core04c_vif != NULL)
+        awdl_busy = true;
+#endif
+#if defined(OWLY_AWDL_RADIO_SCC) && OWLY_AWDL_RADIO_SCC
+    if (!is_zero_ether_addr(glue.awdl_vif_mac))
+        awdl_busy = true;
+#endif
+    want_ps = glue.powersave && !glue.powersave_off && glue.vif->cfg.assoc && !awdl_busy;
     if (glue.vif->cfg.ps == want_ps)
         return;
     glue.vif->cfg.ps = want_ps;
@@ -2662,7 +2731,9 @@ static void owly_scc_filter_set(bool should_enable, unsigned int freq)
 #if defined(RTW89_MACOS) && defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
     static unsigned int owly_scc_filter_freq;
     struct rtw89_dev *rtwdev = hw->priv;
-    const bool ax = rtwdev->chip->chip_id == RTL8852B;
+    const bool ax = rtwdev->chip->chip_id == RTL8852B ||
+                    rtwdev->chip->chip_id == RTL8852BT ||
+                    rtwdev->chip->chip_id == RTL8852C;
     const bool awdl_channel = ax && should_enable &&
         (freq == 2437 || freq == 5220 || freq == 5745);
     const unsigned int want_freq = awdl_channel ? freq : 0u;
@@ -2847,7 +2918,9 @@ static int owly_aux_program_cam(struct ieee80211_hw *hw, struct ieee80211_vif *v
     int ret;
 
     lockdep_assert_wiphy(hw->wiphy);
-    if (rtwdev->chip->chip_id != RTL8852B)
+    if (rtwdev->chip->chip_id != RTL8852B &&
+        rtwdev->chip->chip_id != RTL8852BT &&
+        rtwdev->chip->chip_id != RTL8852C)
         return 0;
     if (vif == glue.vif || !vif->p2p || vif->type != NL80211_IFTYPE_STATION)
         return -EINVAL;
@@ -2874,7 +2947,11 @@ static bool owly_aux_cam_ready(struct ieee80211_hw *hw, struct ieee80211_vif *vi
     struct rtw89_dev *rtwdev = hw ? hw->priv : NULL;
     struct rtw89_vif_link *link;
 
-    if (!rtwdev || rtwdev->chip->chip_id != RTL8852B || !vif || !vif->p2p)
+    if (!rtwdev ||
+        (rtwdev->chip->chip_id != RTL8852B &&
+         rtwdev->chip->chip_id != RTL8852BT &&
+         rtwdev->chip->chip_id != RTL8852C) ||
+        !vif || !vif->p2p)
         return false;
     link = rtw89_get_designated_link(vif_to_rtwvif(vif));
     return link && link->addr_cam.valid && link->bssid_cam.valid &&
@@ -2911,9 +2988,15 @@ static int owly_core04c_vif_register(struct ieee80211_hw *hw,
     if (!vif)
         return -ENOMEM;
     vif->p2p = true;
+    /* Leave single-VIF firmware LPS cleanly on Port 0 BEFORE adding Port 1:
+     * upstream rtw89_ops_add_interface() runs rtw89_mac_add_vif() before
+     * rtw89_recalc_lps(), which would otherwise configure Port 1 in LPS and
+     * send a spurious LEAVE_LPS H2C for the new mac_id. */
+    glue_disable_powersave_locked();
     ret = local->ops->add_interface(hw, vif);
     if (ret) {
         rtw89_m80211_vif_free(vif);
+        glue_apply_powersave_locked();
         return ret;
     }
 #if defined(OWLY_NATIVE_PEER_DATA) && OWLY_NATIVE_PEER_DATA
@@ -2981,6 +3064,7 @@ static void owly_core04c_vif_unregister(struct ieee80211_hw *hw)
     rtw89_m80211_vif_set_in_driver(vif, false);
     local->ops->remove_interface(hw, vif);
     rtw89_m80211_vif_free(vif);
+    glue_apply_powersave_locked();
     IOLog("OWLY core04c: second P2P-client vif removed\n");
 }
 #endif
@@ -3616,10 +3700,12 @@ static bool owly_mc_should_run(void)
     rtw89_mlme_get_status(&st);
     if (st.state != RTW89_MLME_CONNECTED || st.awdl_channel_owned)
         return false;
-    /* When the station is already associated on the region's primary AWDL
-     * social channel (149/6, or ch 44 in regions where ch 149 is disallowed),
-     * keep pure single-channel SCC instead of wandering off-channel. */
-    if (st.freq == 5745 || st.freq == 2437 ||
+    /* When the station is already associated on the region's primary 5 GHz AWDL
+     * social channel (149, or ch 44 where 149 is disallowed), keep pure SCC.
+     * Keep multichannel enabled on 2.4 GHz ch 6 APs: idle/ch-6 peers still run
+     * with home=true (zero switching), while peers on 5 GHz 149/44 can be
+     * followed instead of stalling iPhone -> Mac transfers on 2.4 GHz. */
+    if (st.freq == 5745 ||
         (st.freq == 5220 && !rtw89_cfg80211_awdl_5g_ok(glue_hw()->wiphy, 5745)))
         return false;
     social = ieee80211_get_channel(glue_hw()->wiphy, 2437);
@@ -3728,6 +3814,10 @@ static void owly_mc_stop(void)
     owly_mc.root_slots = 0;
     owly_mc.channel = 0;
     owly_mc.home = false;
+    spin_lock(&owly_link_lock);
+    owly_mc.ap_peer_ch = 0;
+    owly_mc.ap_peer_us = 0;
+    spin_unlock(&owly_link_lock);
     owly_sync_state.presence_slots = 0;
     if (was)
         IOLog("OWLY multichannel: off\n");
@@ -3858,7 +3948,7 @@ static void owly_mc_work_run(struct wiphy *wiphy, struct wiphy_work *work)
     uint16_t seq, social_slots = 0;
     uint32_t phase, until;
     unsigned peers = 0;
-    bool busy;
+    bool busy, bulk, discovering;
     spin_lock(&owly_link_lock);
     const uint64_t now = glue_now_us();
     const bool rooted = owly_link_clock(&owly_link_state, now, &seq, &phase,
@@ -3872,16 +3962,30 @@ static void owly_mc_work_run(struct wiphy *wiphy, struct wiphy_work *work)
     owly_mc.last_data_ch = data_ch;
     owly_mc.last_rooted = rooted;
     /* owly_link_data_busy tracks both unicast TX and unicast RX without
-     * letting periodic multicast mDNS (ff02::fb) block channel upgrades. */
+     * letting periodic multicast mDNS (ff02::fb) block channel upgrades.
+     * owly_link_data_bulk distinguishes sustained AirDrop/Mirroring bursts
+     * from small interactive Continuity/Universal Clipboard exchanges. */
     busy = owly_link_data_busy(&owly_link_state, now);
+    bulk = owly_link_data_bulk(&owly_link_state, now);
+    discovering = owly_link_state.count != 0 ||
+                  owly_sync_state.pending_mi.length != 0 ||
+                  (owly_mc.discover_until_us && now < owly_mc.discover_until_us);
+    if (owly_mc.ap_peer_ch &&
+        (!owly_mc.ap_peer_us || now < owly_mc.ap_peer_us ||
+         now - owly_mc.ap_peer_us > OWLY_LINK_PEER_TTL_US)) {
+        owly_mc.ap_peer_ch = 0;
+        owly_mc.ap_peer_us = 0;
+    }
+    const uint8_t ap_peer_ch = owly_mc.ap_peer_ch;
     spin_unlock(&owly_link_lock);
     const bool heard = rooted || peers;
     /* Go where the followed root's domain spends most of its slots (Apple
      * devices on another network mostly sit on 149). Moving drops the link
      * state, so never switch channels while data is in flight, move quickly
-     * when upgrading idle ch 6 -> 5 GHz, and fall back to discovery on ch 6
-     * only after 10 s without hearing a root on the chosen channel. */
-    if (heard)
+     * when upgrading idle ch 6 -> 5 GHz or following an active data peer, and
+     * fall back to discovery on ch 6 only after 10 s without hearing a root
+     * on the chosen channel while AWDL sync is actively requested. */
+    if (heard || !wanted)
         owly_mc.root_us = now;
     const bool cur_mc_ok = owly_mc_channel_ok(owly_mc.channel);
     uint8_t want_ch = owly_mc.channel;
@@ -3889,20 +3993,29 @@ static void owly_mc_work_run(struct wiphy *wiphy, struct wiphy_work *work)
         want_ch = owly_mc_channel_ok(44) ? 44 : 6;
     else if (follow && follow != owly_mc.channel && !busy)
         want_ch = follow;
-    else if (!heard && !busy && owly_mc.channel != 6 && now - owly_mc.root_us > 10000000u)
+    else if (!follow && !busy && ap_peer_ch && ap_peer_ch != owly_mc.channel)
+        want_ch = ap_peer_ch;
+    else if (!heard && !busy && wanted && owly_mc.channel != 6 && now - owly_mc.root_us > 10000000u)
         want_ch = 6;
     const uint64_t mc_min_gap = !cur_mc_ok ? 0u :
-        (owly_mc.channel == 6 && want_ch != 6) ? 500000u : 5000000u;
+        (owly_mc.channel == 6 && want_ch != 6) ? 500000u :
+        (data_ch && want_ch == data_ch) ? 500000u : 5000000u;
     if (want_ch != owly_mc.channel && owly_mc_channel_ok(want_ch) &&
         (!owly_mc.moved_us || now < owly_mc.moved_us || now - owly_mc.moved_us >= mc_min_gap)) {
         IOLog("OWLY multichannel: ch %u -> ch %u (%s)\n", (unsigned)owly_mc.channel,
               (unsigned)want_ch, rooted ? "root's main channel" :
-              heard ? "peers' main channel" : "nobody heard: discovery");
+              heard ? "peers' main channel" :
+              (!follow && ap_peer_ch == want_ch) ? "peers heard on AP channel" :
+              "nobody heard: discovery");
         owly_mc_leave();
         owly_mc.channel = want_ch;
         owly_mc.moved_us = now;
         owly_mc.root_us = now; /* a grace period to hear the root there */
         owly_mc.root_slots = 0;
+        spin_lock(&owly_link_lock);
+        owly_mc.ap_peer_ch = 0;
+        owly_mc.ap_peer_us = 0;
+        spin_unlock(&owly_link_lock);
         owly_sync_recheck(); /* rebinds AWDL to the new channel */
         wiphy_delayed_work_queue(wiphy, &owly_mc_work, usecs_to_jiffies(1000));
         return;
@@ -3931,13 +4044,14 @@ static void owly_mc_work_run(struct wiphy *wiphy, struct wiphy_work *work)
         owly_mc.root_slots = social_slots;
     else if (!rooted && owly_mc.root_slots && now - owly_mc.root_us <= 3000000u)
         social_slots = owly_mc.root_slots;
-    const uint16_t slots = owly_mc_pick_slots(social_slots, peers, busy);
+    const uint16_t slots = owly_mc_pick_slots_ex(
+        social_slots, peers, busy, bulk, discovering, owly_mc.max_slots);
     if (slots != owly_mc.slots &&
         (!owly_mc.slot_log_us || now - owly_mc.slot_log_us >= 5000000u)) {
         owly_mc.slot_log_us = now;
         IOLog("OWLY multichannel: ch %u slots 0x%04x (root's slots here 0x%04x, %u peer(s)%s)\n",
               (unsigned)owly_mc.channel, (unsigned)slots, (unsigned)social_slots, peers,
-              busy ? ", data" : "");
+              busy ? (bulk ? ", bulk" : ", data") : discovering ? ", discover" : "");
     }
     owly_mc.slots = slots;
     owly_sync_state.presence_slots = slots;
@@ -3962,6 +4076,21 @@ static void owly_mc_kick(void)
 {
     if (glue.up && !owly_mc.off)
         wiphy_delayed_work_queue(glue_hw()->wiphy, &owly_mc_work, 0);
+}
+
+/* Lockless async wakeup from RX/TX fast paths without touching delayed timer. */
+static void owly_mc_wake_async(void)
+{
+    if (!glue.up || owly_mc.off ||
+        !__atomic_load_n(&owly_mc.enabled, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&owly_mc.home, __ATOMIC_ACQUIRE))
+        return;
+    const uint64_t now = glue_now_us();
+    const uint64_t prev = __atomic_load_n(&owly_mc.last_kick_us, __ATOMIC_RELAXED);
+    if (prev && now >= prev && now - prev < 10000u)
+        return;
+    __atomic_store_n(&owly_mc.last_kick_us, now, __ATOMIC_RELAXED);
+    wiphy_work_queue(glue_hw()->wiphy, &owly_mc_work.work);
 }
 #endif
 
@@ -4381,6 +4510,9 @@ int rtw89_glue_native_output(const uint8_t *eth,size_t n)
                 defer = owly_link_should_coalesce(&owly_link_state, now, target, coal_us);
             spin_unlock(&owly_link_lock);
             if (!rc) {
+#ifdef OWLY_MC_BUILT
+                owly_mc_wake_async();
+#endif
                 if (defer) {
                     owly_tx_coalesce_arm(coal_us);
                 } else if (!__atomic_exchange_n(&owly_tx_work_armed, true, __ATOMIC_ACQ_REL)) {
@@ -4410,6 +4542,10 @@ int rtw89_glue_native_output(const uint8_t *eth,size_t n)
     /* queue(...,0) cancels the idle timer and wakes the real wiphy worker. */
     if(!rc && owly_sync_state.active)
         wiphy_delayed_work_queue(glue_hw()->wiphy,&owly_sync_work,0);
+#ifdef OWLY_MC_BUILT
+    if(!rc && owly_mc.enabled && !owly_mc.home && !owly_mc.present)
+        owly_mc_kick();
+#endif
     wiphy_unlock(glue_hw()->wiphy);mutex_unlock(&glue.cmd_lock);
     return rc;
 }
@@ -4588,7 +4724,22 @@ int rtw89_glue_awdl_sync_template(const uint8_t *bytes,size_t length)
             owly_umi_fail_pending_locked();
 #endif
         rc=owly_sync_template(&owly_sync_state,bytes,length,owly_core04c_vif->addr);
-        if (rc) rc=-EINVAL;
+        if (rc) {
+            /* A refused template leaves the session unconfigured, and then
+             * every unicast frame from a peer is dropped as inactive. Log
+             * which TLVs macOS sent so layout mismatches are diagnosable. */
+            char types[120]; size_t h=0,pos=0; unsigned count=0;
+            while (bytes && pos+3<=length && count<32 && h+5<sizeof(types)) {
+                const size_t m=(size_t)bytes[pos+1]|((size_t)bytes[pos+2]<<8);
+                h+=(size_t)snprintf(types+h,sizeof(types)-h,"%u/%lu ",
+                                    (unsigned)bytes[pos],(unsigned long)m);
+                pos+=3+m; ++count;
+            }
+            types[h]=0;
+            IOLog("OWLY AWDL sync template refused: bytes=%lu tlvs(type/len)=%s\n",
+                  (unsigned long)length,h ? types : "none");
+            rc=-EINVAL;
+        }
         if (!rc) {
             if (!length) owly_sync_pause(false);
             else owly_sync_recheck();
@@ -4637,6 +4788,13 @@ int rtw89_glue_awdl_mi(bool automatic,const uint8_t destination[6],
             if (owly_sync_state.active &&
                 (!automatic || owly_sync_state.mif_due_us<=now))
                 wiphy_delayed_work_queue(wiphy,&owly_sync_work,0);
+#ifdef OWLY_MC_BUILT
+            if (!automatic) {
+                owly_mc.discover_until_us = now + 3000000ull;
+                if (owly_mc.enabled && !owly_mc.home && !owly_mc.present)
+                    owly_mc_kick();
+            }
+#endif
         }
     }
     wiphy_unlock(wiphy);
@@ -4675,6 +4833,7 @@ static int owly_set_sync_enabled(bool enabled,bool vif_disabled)
             owly_radio_maybe_attach();
             owly_sync_recheck();
 #ifdef OWLY_MC_BUILT
+            owly_mc.discover_until_us = glue_now_us() + 3000000ull;
             owly_mc_kick();
 #endif
         }

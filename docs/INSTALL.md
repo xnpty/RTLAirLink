@@ -1,38 +1,38 @@
-# Install RTLAirLink 1.0.0
+# Install RTLAirLink 1.1.0
 
 **RTLAirLink** is an all-in-one, self-contained macOS Wi-Fi & Apple Continuity driver suite for Realtek PCIe (`rtw89`) cards on x86_64 macOS Tahoe 26 with OpenCore — ready to install on its own with no separate Wi-Fi driver required.
 
-Full real-hardware verification was completed on **Realtek RTL8852BE** (`macOS Tahoe 26.7.1 / 25G241`, `OpenCore 1.0.9`) including Wi-Fi 6 (Personal WPA2/WPA3 & full Enterprise 802.1X Wi-Fi), 65+ MB/s AirDrop, 5 GHz WPA3 Instant Hotspot, S3 Sleep/Wake, and full Apple Continuity. Drivers and firmware for other Realtek PCIe `rtw89` cards listed in the README (`RTL8852BTE`, `RTL8852CE`, `RTL8851BE`, `RTL8852AE`, `RTL8922AE`, `RTL8922DE`) are bundled as well, though they still require real-hardware testing.
+Full real-hardware verification was completed on **Realtek RTL8852BE** (`macOS Tahoe 26.7.1 / 25G241`, `OpenCore 1.0.9`) including Wi-Fi 6 (Personal WPA2/WPA3 & full Enterprise 802.1X Wi-Fi), 65+ MB/s AirDrop, 5 GHz WPA3 Instant Hotspot, S3 Sleep/Wake, and full Apple Continuity. **RTL8852BTE (`10ec:b520`)** and **RTL8852CE (`10ec:c852`)** also have the complete native 802.11ax HE-SU AWDL / AirDrop / Continuity path unlocked and ready for community hardware testing; drivers and firmware for `RTL8851BE`, `RTL8852AE`, `RTL8922AE`, and `RTL8922DE` are bundled as well.
 
 ## Option 1: One-command Terminal install (recommended)
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-rtlairlink.sh | bash
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-rtlairlink.sh | bash
 ~~~
 
 With bundled Realtek USB Bluetooth kexts (`BlueToolFixup.kext` + `RealtekBluetoothFirmware.kext` — recommended for full Continuity, Instant Hotspot, Handoff, and Universal Clipboard):
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-rtlairlink.sh | bash -s -- --with-bluetooth
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-rtlairlink.sh | bash -s -- --with-bluetooth
 ~~~
 
 ## Option 2: Download ZIP and run locally (works offline)
 
-1. Download and extract [RTLAirLink-v1.0.0-x86_64.zip](https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/RTLAirLink-v1.0.0-x86_64.zip).
+1. Download and extract [RTLAirLink-v1.1.0-x86_64.zip](https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/RTLAirLink-v1.1.0-x86_64.zip).
 2. Double-click `Install-RTLAirLink.command` (or run `bash Install-RTLAirLink.command` in Terminal).
 3. Review the preview (target EFI, kexts to install/replace, load order, and boot-args), enter `y` to back up and apply, and optionally enter `y` to install the `rtlairlink-rtgd` background service for smooth iPhone Mirroring.
 4. Restart macOS.
 
-## What is bundled in v1.0.0
+## What is bundled in v1.1.0
 
-All required Tahoe-verified kexts and `ocvalidate` are bundled directly inside `RTLAirLink-v1.0.0-x86_64.zip`:
+All required Tahoe-verified kexts and `ocvalidate` are bundled directly inside `RTLAirLink-v1.1.0-x86_64.zip`:
 
 - `Kexts/Lilu.kext` (1.7.3)
-- `Kexts/RTLAirBridge.kext` (1.0.0, UUID-bound to `RTLAirLinkFront.kext`, including the 14-rule BT 5.0 Continuity patch and `wifip2pd` D2D AAAA guard)
+- `Kexts/RTLAirBridge.kext` (1.1.0, UUID-bound to `RTLAirLinkFront.kext`, including the 14-rule BT 5.0 Continuity patch and `wifip2pd` D2D AAAA guard)
 - `Kexts/IOSkywalkFamily.kext` (1.0 / v1.2.0)
 - `Kexts/IO80211FamilyLegacy.kext` (1200.12.2b1, clean with `AirPortBrcmNIC.kext` removed)
 - `Kexts/AMFIPass.kext` (1.4.1, Tahoe-verified build)
-- `Kexts/RTLAirLink.kext` (1.0.0, standalone Realtek Wi-Fi & AWDL driver containing `Contents/PlugIns/RTLAirLinkFront.kext`)
+- `Kexts/RTLAirLink.kext` (1.1.0, standalone Realtek Wi-Fi & AWDL driver containing `Contents/PlugIns/RTLAirLinkFront.kext`)
 - `Kexts-Bluetooth/BlueToolFixup.kext` (2.7.3) & `RealtekBluetoothFirmware.kext` (1.0.2)
 - `tools/rtlairlinkctl`, `tools/rtlairlink-rtgd`, `tools/install-rtgd.sh`, `tools/ocvalidate`
 
@@ -54,7 +54,7 @@ By default, the installer **replaces** any differing or older copies of these ke
 Example dry run:
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.0.0/install-rtlairlink.sh | bash -s -- --efi /Volumes/EFI --dry-run
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-rtlairlink.sh | bash -s -- --efi /Volumes/EFI --dry-run
 ~~~
 
 ## Exact OpenCore Load Order and Settings
@@ -72,10 +72,12 @@ The installer enforces the following `Kernel → Add` order at the top of your `
 9. *(Optional `--with-bluetooth`)* `RealtekBluetoothFirmware.kext`
 
 Additional OpenCore settings configured automatically:
-- **`Kernel → Block`:** Enable `com.apple.iokit.IOSkywalkFamily` (`Strategy: Exclude`, `Arch: x86_64`, `MinKernel: 23.0.0`).
+- **`Kernel → Block`:** Enable `com.apple.iokit.IOSkywalkFamily` (`Strategy: Exclude`, `Arch: x86_64`, `MinKernel: 23.0.0`). On macOS Tahoe `26.7.3 (25G342)`, if booting hangs at `boot-uuid-media` with legacy `IOSkywalkFamily`, also add `com.apple.driver.AppleSkywalkAVB` and `com.apple.driver.AppleEthernetRL` to `Kernel → Block` (`Exclude`, `MinKernel: 25.0.0`).
 - **`Misc → Security → SecureBootModel`:** `Disabled`.
 - **`NVRAM → Add → 7C436110-AB2A-4BBB-A880-FE41995C9F82 → boot-args`:** Adds `-amfipassbeta` (plus `-btlfxallowanyaddr` with `--with-bluetooth` and `-rtw89nowpa3` with `--no-wpa3`), removes obsolete flags, and adds `boot-args` to `NVRAM → Delete` under the same GUID.
-- **Optional runtime opt-out `boot-args`:** `-rtw89noroam` (disable 802.11k/v/r roaming), `-rtw89nops` (disable idle LPS), `-rtlaibt5off` (disable built-in BT 5.0 Continuity patch), `-rtlaip2pdnsoff` (disable `wifip2pd` D2D AAAA guard).
+- **Optional runtime & opt-out `boot-args`:** `-rtw89noroam` (disable 802.11k/v/r roaming), `-rtw89nops` (disable idle LPS), `-rtw89btstrict` (restore Linux strict BT scoreboard coex behavior instead of treating an all-zero macOS BT scoreboard as idle-on), `-owlymc8` / `owlymcslots=2..14` (cap multichannel AWDL slot duty cycle, e.g. `8` for low-latency interleaved coexistence), `-owlynomc` (disable multichannel AWDL off-channel visits), `-rtlaibt5off` (disable built-in BT 5.0 Continuity patch), `-rtlaip2pdnsoff` (disable `wifip2pd` D2D AAAA guard).
+- **Incompatible kext (`BroadTek.kext`):** Do **not** load `org.franciumos.BroadTek` alongside `RTLAirBridge.kext` — `OwlyBT5Patch` replaces it cleanly (verified `0x3fff` on `25G241` and `0x1ff` core Rules 1–9 on `25G342`), and loading both causes conflicting `/usr/sbin/bluetoothd` page patches. The installer removes `BroadTek.kext` automatically.
+- **Bridge pairing diagnostics (`ioreg`):** `RTLAirBridge.kext` publishes `OwlyEB1FrontendUUIDExpected`, `OwlyEB1FrontendUUIDActual`, `OwlyEB1FrontendUUIDMatch`, and `OwlyEB1FrontendABIFallback`. Always update `RTLAirLink.kext` and `RTLAirBridge.kext` together from the same release bundle.
 - **OpenCore MOD compatibility:** Automatically preserves `ACPI/Quirks/EnableForAll`, `Booter/Quirks/EnableForAll`, and `Misc/Boot/SkipCustomEntryCheck` when validating with stock `ocvalidate`.
 
 ## iPhone Mirroring RTG Daemon (`rtlairlink-rtgd`)

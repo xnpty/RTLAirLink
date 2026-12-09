@@ -1,5 +1,31 @@
 # RTLAirLink modifications
 
+## 2026-12-09 (v1.1.0 — RTL8852CE/RTL8852BTE AWDL Unlock, BT Coex & Issues #2/#3)
+
+- **Full RTL8852CE (`10ec:c852`) & RTL8852BTE (`10ec:b520`) AX AWDL/HE-SU unlock (`owly_awdl_idle.inc`, `owly_awdl_self_addr.inc`, `owly_awdl_peer.inc`, `rtw89_glue.c`, `core.c`, `mac.c`, `fw.c`, `cam.c` — adapted from `FranciumOS-org/AirPort_RTW89` v0.8.0 PRs #24/#28 + full RTLAirLink AX gate completion):**
+  - Made `-EOPNOTSUPP` in `rtw89_mlme_awdl_set_self_addr()` non-fatal and stopped latching `awdl_self_addr = true` before CAM write (fixes `-95` join abort on cards without self-addr CAM).
+  - Opened **all 11** AX dual-`chanctx` AWDL gates cleanly to `RTL8852B || RTL8852BT || RTL8852C` (self-address CAM, peer RX BlockAck CAM including `RTW89_BACAM_V0_EXT` on 8852C, auxiliary BSSID CAM & readiness, AX SCC RX filter & scan-complete restore, high Address CAM placement, TXWD port/rate/sequence preservation, TXWD diagnostics, and immediate AWDL data RX release) — automatically enabling RTL8852CE's `448 KB` SRAM `256`-MPDU burst budget and `7,800 B` (5-subframe) A-MSDU scaling.
+- **Bluetooth/Wi-Fi Coex silent scoreboard fix (`third_party/rtw89/coex.c`, `RTLAirLink.cpp` — adapted from AirPort_RTW89 PR #26):**
+  - Treats an all-zero macOS Bluetooth scoreboard (`scbd == 0`) as silent/idle-on instead of BT-off (`rtw89_btc_assume_bt_on = true`) so PTA stops parking the antenna on `WONLY` (`gnt_bt = 0`) and dropping Continuity BLE links; `-rtw89btstrict` restores strict Linux behavior.
+- **AWDL RX/MC/SET129, Tahoe `26.7.1`/`26.7.3`, inline passphrase & Bridge ABI diagnostics (`owly_native_link.c`, `owly_native_config.c`, `rtw89_glue.c`, `RTLAirLinkFront.cpp`, `RTLAirLinkNative.cpp`, `Bridge-Source`, `selftest.c` — adapted from AirPort_RTW89 v0.8.0 PRs #25/#27/#28):**
+  - Admits already-received unicast IPv6 AWDL frames even if `tx_paused` is set by a multichannel leave before BA release / workqueue delivery (`owly_native_link.c`).
+  - Accepts Apple's sparse/mixed social `SET 129` channel sequences (`encoding <= 3`, `fill 0/255`, channel `0` slots, 80 MHz flags) while validating all bounds (`owly_native_config.c`).
+  - Allows multichannel AWDL on 2.4 GHz ch-6 APs (`home = true` with zero switching while idle/on ch 6, while upgrading to 5 GHz ch 149/44 when peers advertise 5 GHz), tracks peers heard on the AP's own social channel (`ap_peer_ch`), avoids ch-6 fallback when `!wanted`, and logs refused sync template TLVs (`rtw89_glue.c`).
+  - Accepts both version `0` (`26.7.3 / 25G342`) and version `1` (`26.7.1 / 25G241`) in `VIRTUAL_IF_CREATE`/`DELETE` (`RTLAirLinkFront.cpp`), accepts inline `kHostCipherPassphrase` (`10`) in `assocLooksValid()`/`nativeAssociate()`, and refreshes all `OwlySoftwareAWDL*`/`OwlyMC*`/`OwlyNativeTX*` ioreg properties via `owlyPublishAWDLSync()` on `SET 117`, `GET 117`, and `SET 151` (`RTLAirLinkNative.cpp`).
+  - Added `OwlyEB1FrontendUUIDExpected`, `OwlyEB1FrontendUUIDActual`, `OwlyEB1FrontendUUIDMatch`, `OwlyEB1FrontendABIFallback`, and bounded `__TEXT` ABI fallback pinned to `RTW89 Front API = 11` in `Bridge-Source`.
+
+- **Auto-join after S3 wake & Wi-Fi off/on (`RTLAirLinkNative.cpp` — Issue #3, `6d32d13`):**
+  - Posts 248-byte `APPLE80211_M_DRIVER_AVAILABLE` (`0x37`) across boot, `APPLE80211_IOC_CARD_CAPABILITIES` GET, `backEnable(true)`, `wakeRadio()`, and `APPLE80211_IOC_POWER` ON so `airportd`'s `isDriverAvailable` flag never gets stuck at `0` with `error=(37 'driver not available')`.
+- **LPS + AWDL lifecycle coexistence fixes (`RTLAirLinkNative.cpp`, `rtw89_glue.c`, `rtw89_mlme.c` — Issue #2):**
+  - Wired the missing scalar `APPLE80211_IOC_POWERSAVE` (`len == 0`) path in `RTLAirLink::backIoctl()` to `rtw89_glue_set_powersave()`.
+  - Updated `glue_apply_powersave_locked()` to suppress `vif->cfg.ps` whenever `owly_core04c_vif` is registered or pending restore across wake/MAC change, cleared Port 0 LPS cleanly in `owly_core04c_vif_register()` BEFORE `add_interface()` creates Port 1 (preventing firmware Port 1 init under LPS and spurious `LEAVE_LPS` H2C for `mac_id=1`), and cleared `vif->cfg.ps` at the start of `mlme_teardown()` before deauth/chanctx release.
+- **Low-latency adaptive multichannel AWDL & configurable slot cap (`owly_awdl_mc.h`, `owly_native_link.h/.c`, `rtw89_glue.c`, `selftest.c` — Issue #2):**
+  - Added `owly_link_data_bulk()` (`>= 32 KB` or `>= 32` unicast frames/s, `3 s` hold, or `>= 8` queued TX frames) and `owly_mc_pick_slots_ex()`: interactive Continuity/Universal Clipboard exchanges now stay in **8/16 interleaved slots (`0x5555`, max 65 ms AP/AWDL wait)** instead of jumping immediately into 458 ms contiguous bursts, while sustained AirDrop transfers escalate seamlessly to **14/16 (`0x7F7F`)**.
+  - Added `4/16` (`0x1111`) active discovery boost (`3 s` on fresh sync enable / outbound MI / queued frames), lockless async `owly_mc_wake_async()` from AWDL RX/TX paths, faster `500 ms` `data_ch` peer channel following, and `-owlymc8` / `owlymcslots=2..14` boot-arg controls.
+- **`OwlyBT5Patch` fail-closed guards & diagnostic logging (`Bridge-Source` — Issue #2):**
+  - Extended Rules 12 (`LE_AddDeviceToFilterAcceptList`) and 13 (`LE_RemoveDeviceFromFilterAcceptList`) to match cross-segment `__TEXT -> __DATA` RIP-relative displacements (`0x9035cb`/`0x9035b8`/`0x9035af` and `0x903294`), ensuring all five RPA bridge rules (10–14) fail closed on shifted `bluetoothd` builds such as `25G342`.
+  - Added concise, non-spammy `IOLog` reporting in `Bridge-Source/src/Plugin.cpp` for `OwlyBT5Patch` (`0x1ff` core Rules 1–9 vs `0x3fff` complete 14 rules) and `OwlyP2PDNSPatch`, plus negative `__DATA`-shift unit tests in `test_bt5_patch.cpp`.
+
 ## 2026-12-06 (v1.0.0 — Standalone Final Release)
 
 - **Zero-DELBA AWDL dot-slot (`.`) TX gating & 7-part AirDrop throughput hardening (`owly_native_link.c`, `owly_awdl_peer.inc`, `pci.c`, `rtw89_glue.c`, `owly_native_scan_policy.h`, `rtw89_mlme.c`, `RTLAirLink*`):**

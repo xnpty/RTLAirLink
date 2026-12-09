@@ -9,6 +9,7 @@
 #include <IOKit/IOUserClient.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <libkern/OSAtomic.h>
+#include <pexpert/pexpert.h>
 #include <sys/kpi_mbuf.h>
 
 extern "C" {
@@ -496,8 +497,18 @@ bool RTLAirLink::setupInterface()
 /*  IOService                                                           */
 /* ------------------------------------------------------------------ */
 
+extern "C" bool rtw89_btc_assume_bt_on;
+
 bool RTLAirLink::start(IOService *provider)
 {
+    {
+        int dummy;
+
+        /* coex: a silent Bluetooth scoreboard counts as Bluetooth on, unless
+         * -rtw89btstrict (see _update_bt_scbd() in coex.c). */
+        if (PE_parse_boot_argn("-rtw89btstrict", &dummy, sizeof(dummy)))
+            rtw89_btc_assume_bt_on = false;
+    }
     struct rtw89_glue_platform platform = {};
     struct rtw89_glue_device device = {};
     int ret;
