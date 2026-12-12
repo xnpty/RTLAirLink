@@ -25,7 +25,8 @@ constexpr int kIOReturnOutputDropped=1,kIOReturnOutputSuccess=0,kIOReturnNotRead
 constexpr int kIO80211NetworkLinkUp=2;
 constexpr uint32_t APPLE80211_VERSION=1,APPLE80211_C_FLAG_20MHZ=0x2,APPLE80211_C_FLAG_2GHZ=0x8,APPLE80211_C_FLAG_5GHZ=0x10;
 struct apple80211_channel {uint32_t version,channel,flags;};
-struct packet_info_tag;struct IO80211Controller;
+struct packet_info_tag;struct IO80211Controller;struct IO80211Interface;
+using ifnet_t=struct ifnet *;
 static void *const kOSBooleanTrue=reinterpret_cast<void *>(1);
 static unsigned modelPeerClassSize=OWLY_NATIVE_PEER_CLASS_BYTES;
 struct OSMetaClass {
@@ -42,6 +43,12 @@ struct OSObject {
         return peer ? &native : &other;
     }
 };
+struct OSNumber:OSObject {
+    uint64_t value=0;
+    uint64_t unsigned64BitValue()const{return value;}
+};
+// The only object returned by the model's copyProperty is eventGeneration.
+#define OSDynamicCast(type,obj) static_cast<type *>(obj)
 struct IO80211PeerManager:OSObject {uint8_t nativeStorage[OWLY_NATIVE_PEER_CLASS_BYTES]={};};
 static IO80211PeerManager *modelNativePeer=nullptr;
 static void modelGate(uint32_t flags,uint32_t sync){
@@ -98,7 +105,8 @@ static thread_call_t thread_call_allocate(void(*f)(void *,void *),void *c){retur
 static bool thread_call_enter_delayed(thread_call_t p,uint64_t){return p->pending.exchange(true);}
 static bool thread_call_cancel(thread_call_t p){return p->pending.exchange(false);}
 static bool thread_call_free(thread_call_t p){assert(!p->pending);delete p;return true;}
-static uint64_t mach_absolute_time(){return 1000000000;}
+static uint64_t modelNow=1000000000;
+static uint64_t mach_absolute_time(){return modelNow;}
 static void nanoseconds_to_absolutetime(uint64_t in,uint64_t *out){*out=in;}
 static uint32_t OSSwapHostToBigInt32(uint32_t n){return __builtin_bswap32(n);}
 #define OSSafeReleaseNULL(p) do {if(p){(p)->release();(p)=nullptr;}}while(0)
@@ -125,6 +133,12 @@ public:
     std::atomic<int> backCalls{0};struct owly_link_window testWindow{};int readyResult=0;
     bool backEnter(){++backCalls;return connected;}void backLeave(){assert(backCalls.fetch_sub(1)>0);}
     void *getProperty(const char *){return verified ? kOSBooleanTrue : nullptr;}
+    OSNumber eventGeneration;
+    OSObject *copyProperty(const char *name){
+        if(strcmp(name,"OwlyNativeEventGeneration") || !eventGeneration.value)return nullptr;
+        eventGeneration.retain();
+        return &eventGeneration;
+    }
     void setProperty(const char *,uint64_t,unsigned){}
     void setProperty(const char *,bool){}
     mbuf_t allocatePacket(UInt32 n){if(failAllocation)return nullptr;++allocations;return new Buffer(fragmentAllocation ? n-1 : n);}
@@ -512,6 +526,18 @@ static void native_programming_results() {
         awdlResult=0;f.tick();CHECK(f.front._owlyNativeEnabled);
     }
 }
+static void event_pipe_restart_during_suspend() {
+    Fixture f;f.front.verified=true;
+    const auto before=awdlCalls;
+    f.front._owlyNativeSuspended=true;
+    f.front.eventGeneration.value=1;f.tick();
+    CHECK(f.front._owlyNativeSuspended && awdlCalls==before);
+    f.front.eventGeneration.value=2;f.tick();
+    CHECK(!f.front._owlyNativeSuspended && !f.front._owlyNativeEnabled);
+    modelNow+=49999999;f.tick();CHECK(awdlCalls==before);
+    ++modelNow;f.tick();CHECK(awdlCalls==before+1 && f.front._owlyNativeEnabled);
+    f.tick();CHECK(awdlCalls==before+1 && f.front.eventGeneration.references==1);
+}
 static void session_epoch_commit_and_reenable() {
     Fixture f;f.front.verified=true;
     const unsigned before=enableCalls,aw=awdlCalls;
@@ -568,4 +594,4 @@ static void peer_cache_and_umi_indications() {
     for(unsigned i=0;i<18;i++)f.front.owlyNativeNotePeerCache(peerMac,1u);
     CHECK(f.front._owlyPeerCacheDropped==2 && f.front._owlyPeerCacheCount==16);
 }
-int main(){native_registration_uses_exact_native_lookup();native_registration_repairs_only_processed_remote_frames();native_registration_failure_and_backoff_are_not_admission();native_registration_respects_rssi_validation_identity_and_stop();zero_length_action_allocation();current_vif_peer_rebinding();native_processing_is_not_call_success();native_gate_recovery();native_recovery_backoff();readiness_and_ownership();reentrant_stop();window_and_corrupt_guard();legacy_window_channel_and_time();native_programming_results();session_epoch_commit_and_reenable();drain_before_stop();peer_cache_and_umi_indications();CHECK(allocations==frees);printf("native frontend production runtime: %u checks passed; mocked kernel boundaries\n",checks);}
+int main(){native_registration_uses_exact_native_lookup();native_registration_repairs_only_processed_remote_frames();native_registration_failure_and_backoff_are_not_admission();native_registration_respects_rssi_validation_identity_and_stop();zero_length_action_allocation();current_vif_peer_rebinding();native_processing_is_not_call_success();native_gate_recovery();native_recovery_backoff();readiness_and_ownership();reentrant_stop();window_and_corrupt_guard();legacy_window_channel_and_time();native_programming_results();session_epoch_commit_and_reenable();event_pipe_restart_during_suspend();drain_before_stop();peer_cache_and_umi_indications();CHECK(allocations==frees);printf("native frontend production runtime: %u checks passed; mocked kernel boundaries\n",checks);}

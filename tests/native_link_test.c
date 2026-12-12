@@ -189,8 +189,13 @@ static void native_controls(void) {
     CHECK(!memcmp(c.sync.master,remote,6));
     owly_config_sequence(&slots,149);CHECK(!owly_config_request(&c,true,129,&slots,local,149));
     CHECK(c.master_channel==44);slots.channels[0].channel=44;
+    /* SET 129 permits a mixed social-channel schedule in native peer mode. */
+    CHECK(!owly_config_request(&c,true,129,&slots,local,149));
+    CHECK(c.master_channel==44 && (c.committed & OWLY_CFG_SEQUENCE));
+    const struct owly_native_config saved=c;
+    slots.channels[0].channel=36;
     CHECK(owly_config_request(&c,true,129,&slots,local,149)==-EOPNOTSUPP);
-    CHECK(c.master_channel==44);
+    CHECK(!memcmp(&saved,&c,sizeof(c)));
 }
 static void observed_header00(void) {
     /* The LOQ reports a 03 00 native wrapper. This IPv6 payload is synthetic. */
