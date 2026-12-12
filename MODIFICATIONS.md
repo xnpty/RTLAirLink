@@ -1,5 +1,11 @@
 # RTLAirLink modifications
 
+## Unreleased test build for issue #4
+
+- Keep the original macOS validation result and require a valid, untainted executable page before the existing bridge rules run. Record affected file blocks in a bounded journal and publish it from the existing service timer.
+- Monitor those blocks from the existing `rtlairlink-rtgd` service. Skip incomplete groups, distinguish locked pages from recently referenced pages, and log the first partial block when the state changes. The fallback is best effort and cannot guarantee residency under memory pressure.
+- Add `--check-blocks`, tests for the journal and residency policy, and updated AWDL test fixtures. See [the test notes](docs/ISSUE_4.md) for limitations.
+
 ## 2026-12-09 (v1.1.0 — RTL8852CE/RTL8852BTE AWDL Unlock, BT Coex & Issues #2/#3)
 
 - **Full RTL8852CE (`10ec:c852`) & RTL8852BTE (`10ec:b520`) AX AWDL/HE-SU unlock (`owly_awdl_idle.inc`, `owly_awdl_self_addr.inc`, `owly_awdl_peer.inc`, `rtw89_glue.c`, `core.c`, `mac.c`, `fw.c`, `cam.c` — merges community fixes built on RTLAirLink's original AWDL base in `AirPort_RTW89` v0.8.0 PRs #24/#28 + full RTLAirLink AX gate completion):**
