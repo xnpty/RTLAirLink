@@ -44,7 +44,9 @@ static struct wiphy wiphy = { .interface_modes=BIT(NL80211_IFTYPE_P2P_CLIENT), .
 static struct ieee80211_hw hw = { &wiphy };
 static struct ieee80211_vif *owly_core04c_vif;
 static bool owly_core04e_r1_attach_attempted, owly_radio_state, radio_running;
-static uint64_t owly_idle_move_us, owly_idle_policy_us;
+static uint64_t owly_idle_move_us, owly_idle_policy_us, owly_idle_heard_us;
+static bool capable = true, ps_disabled;
+static unsigned int ps_restored, roam_registrations;
 static int aux_error;
 static unsigned int aux_adds, live_vifs;
 static const int glue_m80211_ops;
@@ -55,6 +57,21 @@ static void mutex_unlock(struct mutex *lock) { assert(lock->held); lock->held=fa
 static void wiphy_lock(struct wiphy *w) { assert(glue.cmd_lock.held && !w->held); w->held=true; }
 static void wiphy_unlock(struct wiphy *w) { assert(w->held); w->held=false; }
 static void lockdep_assert_wiphy(struct wiphy *w) { assert(w->held); }
+static bool glue_awdl_chip_capable(void) { return capable; }
+static void glue_disable_powersave_locked(void)
+{ assert(wiphy.held); ps_disabled = true; }
+static void glue_apply_powersave_locked(void)
+{ assert(wiphy.held && ps_disabled); ps_disabled = false; ++ps_restored; }
+static void glue_roam_from_mlme(const u8 *mac, uint16_t freq, bool imminent)
+{ (void)mac; (void)freq; (void)imminent; assert(false); }
+static bool glue_can_roam_from_mlme(bool imminent)
+{ (void)imminent; assert(false); return false; }
+static void rtw89_mlme_set_roam_hooks(void (*roam)(const u8 *, uint16_t, bool),
+                                      bool (*can_roam)(bool))
+{
+    assert(wiphy.held && roam == glue_roam_from_mlme && can_roam == glue_can_roam_from_mlme);
+    ++roam_registrations;
+}
 static struct ieee80211_hw *glue_hw(void) { return &hw; }
 static void rtw89_m80211_set_glue(struct ieee80211_hw *h, const void *ops, void *ctx)
 { assert(h==&hw && ops==&glue_m80211_ops && !ctx); }
@@ -83,6 +100,7 @@ static int add(struct ieee80211_hw *h, struct ieee80211_vif *vif)
 {
     assert(h->wiphy->held && radio_running);
     if (!vif->p2p) return 0;
+    assert(ps_disabled);
     if (aux_error) return aux_error;
     ++aux_adds;
     return 0;
@@ -127,6 +145,7 @@ static void power_down(void)
     rtw89_m80211_vif_free(glue.vif);
     glue.vif=NULL;
     glue.up=false;
+    ps_disabled=false;
     stop(&hw,false);
     wiphy_unlock(&wiphy);
     mutex_unlock(&glue.cmd_lock);
@@ -137,9 +156,12 @@ int main(void)
     const u8 requested[ETH_ALEN]={2,6,7,8,9,10};
     const u8 different[ETH_ALEN]={2,6,7,8,9,11};
     assert(is_zero_ether_addr(glue.awdl_vif_mac));
-    owly_idle_move_us=1000000; owly_idle_policy_us=999999;
+    owly_idle_move_us=1000000; owly_idle_policy_us=999999; owly_idle_heard_us=999998;
     assert(!rtw89_glue_up() && !rtw89_glue_awdl_vif_present());
-    assert(!owly_idle_move_us && !owly_idle_policy_us);
+    assert(!owly_idle_move_us && !owly_idle_policy_us && !owly_idle_heard_us);
+    capable=false;
+    assert(rtw89_glue_awdl_vif_create(requested)==-EOPNOTSUPP && !aux_adds && !ps_disabled);
+    capable=true;
     assert(rtw89_glue_awdl_vif_create(wiphy.perm_addr)==-EINVAL);
     assert(!rtw89_glue_awdl_vif_create(requested) && aux_adds==1);
     assert(!rtw89_glue_awdl_vif_create(requested) && aux_adds==1);
@@ -152,6 +174,7 @@ int main(void)
     power_down();
     aux_error=-EIO;
     assert(!rtw89_glue_up() && glue.up && !rtw89_glue_awdl_vif_present() && live_vifs==1);
+    assert(ps_restored==1 && !ps_disabled);
     power_down();
     aux_error=0;
     assert(!rtw89_glue_up() && rtw89_glue_awdl_vif_present() && aux_adds==3);
@@ -159,7 +182,7 @@ int main(void)
     assert(!rtw89_glue_awdl_vif_destroy());
     assert(!rtw89_glue_up() && !rtw89_glue_awdl_vif_present() && aux_adds==3);
     power_down();
-    assert(!live_vifs);
+    assert(!live_vifs && roam_registrations==5);
     puts("AWDL VIF restore: real add path, restart, duplicate, failure, and explicit delete passed");
     return 0;
 }
