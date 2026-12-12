@@ -24,6 +24,7 @@
 #include <sys/vnode.h>
 #include "owly_event_core.h"
 #include "OwlyStatus.hpp"
+#include "OwlyFileBlocks.h"
 #include "OwlyRuntime.hpp"
 #include "OwlyReadiness.hpp"
 #include "OwlyStartupPlan.hpp"
@@ -1044,9 +1045,9 @@ void patchedCsValidatePage(vnode_t vp, memory_object_t pager,
                            memory_object_offset_t pageOffset, const void *data,
                            int *validatedP, int *taintedP, int *nxP)
 {
-    if (origCsValidatePage)
-        origCsValidatePage(vp, pager, pageOffset, data, validatedP, taintedP, nxP);
-    if (!vp || !data) return;
+    if (!origCsValidatePage) return;
+    origCsValidatePage(vp, pager, pageOffset, data, validatedP, taintedP, nxP);
+    if (!vp || !data || !owly_valid_code_page(validatedP, taintedP, nxP)) return;
     char path[256];
     int len = static_cast<int>(sizeof(path));
     if (vn_getpath(vp, path, &len) != 0) return;
@@ -1054,6 +1055,7 @@ void patchedCsValidatePage(vnode_t vp, memory_object_t pager,
         const uint32_t applied = OwlyBT5Patch::applyPagePatches(
             static_cast<uint8_t *>(const_cast<void *>(data)), PAGE_SIZE);
         if (applied) {
+            OwlyStatus::fileBlock(OWLY_FILE_BLUETOOTHD, pageOffset);
             const uint32_t prev = __atomic_fetch_or(&bt5PatchMask, applied, __ATOMIC_ACQ_REL);
             const uint32_t combined = prev | applied;
             if (combined != prev) {
@@ -1077,6 +1079,7 @@ void patchedCsValidatePage(vnode_t vp, memory_object_t pager,
         const uint32_t applied = OwlyP2PDNSPatch::applyPagePatches(
             static_cast<uint8_t *>(const_cast<void *>(data)), PAGE_SIZE);
         if (applied) {
+            OwlyStatus::fileBlock(OWLY_FILE_WIFIP2PD, pageOffset);
             const uint32_t prev = __atomic_fetch_or(&p2pDnsPatchMask, applied, __ATOMIC_ACQ_REL);
             const uint32_t combined = prev | applied;
             if (combined != prev) {

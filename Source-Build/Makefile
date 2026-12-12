@@ -408,7 +408,14 @@ driveravailtest:
 	    -I$(KEXT_SRC) $(PROJ_ROOT)/../tests/driver_avail_test.cpp -o $(BUILD_DIR)/out/driver_avail_test
 	@ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 $(BUILD_DIR)/out/driver_avail_test
 
-hosttest: link scanrequesttest driveravailtest
+.PHONY: rtgd-hosttest
+rtgd-hosttest:
+	@mkdir -p $(BUILD_DIR)/out
+	@cc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+	    -o $(BUILD_DIR)/out/rtgd_blocks_test tools/hosttest/rtgd_blocks_test.c -framework IOKit -framework CoreFoundation
+	@ASAN_OPTIONS=detect_leaks=0 $(BUILD_DIR)/out/rtgd_blocks_test
+
+hosttest: link scanrequesttest driveravailtest rtgd-hosttest
 	@cc -c -O1 -g -Wall -o $(BUILD_DIR)/out/host_kernel.o tools/hosttest/host_kernel.c
 	@cc -c -O1 -g -Wall -DOWLY_NATIVE_PEER_DATA=$(OWLY_NATIVE_PEER_DATA) -I$(COMPAT89_DIR) -o $(BUILD_DIR)/out/host_main.o tools/hosttest/host_main.c
 	@$(CC) $(DRIVER_CFLAGS) -MF /dev/null -c tools/hosttest/selftest.c -o $(BUILD_DIR)/out/selftest.o 2> $(BUILD_DIR)/log/hosttest_selftest.log \
@@ -570,6 +577,7 @@ else
 HOSTTEST_STAMP := $(BUILD_DIR)/out/hosttest.passed
 endif
 $(HOSTTEST_STAMP): $(ALL_OBJS) $(wildcard tools/hosttest/*.c tools/hosttest/*.cpp) $(SAE_SRCS) \
+                   tools/rtgd_blocks.c tools/rtgd_blocks.h ../Bridge-Source/src/OwlyFileBlocks.h \
                    $(COMPAT89_DIR)/rtw89_crypto.c $(KEXT_SRC)/rtw89_scan_ioctl.hpp \
                    $(KEXT_SRC)/rtw89_driver_avail.hpp $(PROJ_ROOT)/../tests/driver_avail_test.cpp Makefile
 	@rm -f $@
@@ -592,7 +600,7 @@ else
 KEXT_DEPS := $(HOSTTEST_STAMP)
 endif
 
-kext: $(KEXT_DEPS) $(KEXT_OBJS) $(KEXT_SRC)/Info.plist
+kext: $(KEXT_DEPS) $(KEXT_OBJS) $(KEXT_SRC)/Info.plist rtgd
 	@rm -rf $(BUILD_DIR)/out/RTLAirLink.kext
 	@mkdir -p $(dir $(KEXT_BIN))
 	@cp $(KEXT_SRC)/Info.plist $(KEXT_BUNDLE)/Contents/Info.plist
@@ -603,7 +611,11 @@ kext: $(KEXT_DEPS) $(KEXT_OBJS) $(KEXT_SRC)/Info.plist
 	@python3 tools/check_kpi.py $(KEXT_BUNDLE)
 	@cc -O2 -Wall -o $(BUILD_DIR)/out/rtlairlinkctl tools/rtlairlinkctl.c -framework IOKit -framework CoreFoundation
 	@echo "  TOOL $(BUILD_DIR)/out/rtlairlinkctl"
-	@cc -O2 -Wall -Wextra -Werror -o $(BUILD_DIR)/out/rtlairlink-rtgd tools/rtlairlink_rtgd.c -framework IOKit -framework CoreFoundation
+
+.PHONY: rtgd
+rtgd:
+	@mkdir -p $(BUILD_DIR)/out
+	@cc -O2 -Wall -Wextra -Werror -o $(BUILD_DIR)/out/rtlairlink-rtgd tools/rtlairlink_rtgd.c tools/rtgd_blocks.c -framework IOKit -framework CoreFoundation
 	@echo "  TOOL $(BUILD_DIR)/out/rtlairlink-rtgd"
 
 # Realtek's firmware for each chip, the newest format its driver takes, and

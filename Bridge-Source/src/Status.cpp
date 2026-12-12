@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 #include "OwlyStatus.hpp"
+#include "OwlyFileBlocks.h"
 #include <IOKit/IORegistryEntry.h>
 #include <libkern/libkern.h>
 
 namespace {
+owly_file_blocks fileBlocks {};
 enum Kind { Text, Number, Flag };
 struct Slot {
     const char *key;
@@ -121,9 +123,16 @@ void OwlyStatus::flag(const char *key, bool value)
     __atomic_store_n(&slot->present, true, __ATOMIC_RELEASE);
 }
 
+void OwlyStatus::fileBlock(uint32_t file, uint64_t pageOffset)
+{
+    owly_note_block(&fileBlocks, file, pageOffset);
+}
+
 void OwlyStatus::flush(IORegistryEntry *target)
 {
     if (!target) return;
+    auto blocks = owly_snapshot_blocks(&fileBlocks);
+    target->setProperty(OWLY_FILE_BLOCKS_KEY, &blocks, static_cast<unsigned>(sizeof(blocks)));
     for (auto &slot : slots) {
         if (!__atomic_load_n(&slot.present, __ATOMIC_ACQUIRE)) continue;
         if (slot.kind == Text) {

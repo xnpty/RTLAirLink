@@ -3,6 +3,7 @@
 #include "common.hpp"
 #include "OwlyReadiness.hpp"
 #include "OwlyStatus.hpp"
+#include "OwlyFileBlocks.h"
 #include "OwlyRuntime.hpp"
 #include "ReleaseVersion.hpp"
 #include <algorithm>
@@ -52,6 +53,49 @@ static void enter() {
  moduleReturned=true;
 }
 static void cleanup(RTLAirBridge &s) { s.stop(&root);s.free(); }
+static void testFileBlocks() {
+ int one=1, all=15, zero=0, partial=3, invalid=-1;
+ assert(owly_valid_code_page(&one,&zero,&zero));
+ assert(owly_valid_code_page(&all,&zero,&zero));
+ for(const int *bad : {&zero,&partial,&invalid,static_cast<int *>(nullptr)})
+  assert(!owly_valid_code_page(bad,&zero,&zero));
+ assert(!owly_valid_code_page(&one,&one,&zero));
+ assert(!owly_valid_code_page(&all,&zero,&one));
+ assert(!owly_valid_code_page(&all,nullptr,&zero));
+ assert(!owly_valid_code_page(&all,&zero,nullptr));
+
+ owly_file_blocks local {};
+ for(unsigned n=0;n<OWLY_MAX_FILE_BLOCKS;n++)
+  owly_note_block(&local,OWLY_FILE_BLUETOOTHD,n*OWLY_FILE_BLOCK_BYTES);
+ owly_note_block(&local,OWLY_FILE_BLUETOOTHD,0x1000);
+ assert(!local.overflow);
+ owly_note_block(&local,OWLY_FILE_WIFIP2PD,0);
+ assert(local.overflow && local.entries[0]==OWLY_FILE_BLUETOOTHD);
+ local={};owly_note_block(&local,0,0);assert(local.overflow&&!local.entries[0]);
+ local={};owly_note_block(&local,1,0x100000000ULL);assert(local.overflow&&!local.entries[0]);
+ local={};owly_note_block(&local,1,0xaa4100);assert(local.overflow&&!local.entries[0]);
+
+ const int before=registryCalls;
+ std::thread writers[8];
+ for(unsigned n=0;n<8;n++)writers[n]=std::thread([n]{
+  for(unsigned i=0;i<1000;i++){
+   OwlyStatus::fileBlock(OWLY_FILE_BLUETOOTHD,n&1?0xaa6000:0xaa7000);
+   OwlyStatus::fileBlock(OWLY_FILE_BLUETOOTHD,n&1?0x410000:0x413000);
+   OwlyStatus::fileBlock(OWLY_FILE_WIFIP2PD,0x410000);
+  }
+ });
+ for(auto &w:writers)w.join();
+ assert(registryCalls==before);
+ OwlyStatus::flush(&root);
+ const auto &data=root.strings.at(OWLY_FILE_BLOCKS_KEY);
+ static_assert(sizeof(local)==68,"IORegistry file block ABI");
+ assert(data.size()==sizeof(local));std::memcpy(&local,data.data(),sizeof(local));
+ assert(!local.overflow);
+ std::sort(local.entries,local.entries+OWLY_MAX_FILE_BLOCKS);
+ assert(!local.entries[12] && local.entries[13]==0x410001 &&
+        local.entries[14]==0x410002 && local.entries[15]==0xaa4001);
+ std::cout<<"PASS validator results, file offsets, coalescing, concurrent journal and bounds\n";
+}
 int main() {
  reset();enter();assert(requested==1&&loaded==1&&released==1&&started==1);
  assert(RTLAirBridge_kern_stop(nullptr,nullptr)==KERN_FAILURE);
@@ -106,6 +150,7 @@ int main() {
  for(unsigned i=0;i<100;i++)OwlyStatus::flush(&root);
  writer.join();OwlyStatus::flush(&root);assert(root.numbers["OwlyEB1LastOpenType"]==9999);
  std::cout<<"PASS bounded typed journal, null target and concurrent record/snapshot\n";
+ testFileBlocks();
  int order[3]={0,1,2};unsigned permutations=0;
  do{
   for(unsigned stopAt=0;stopAt<=4;stopAt++){

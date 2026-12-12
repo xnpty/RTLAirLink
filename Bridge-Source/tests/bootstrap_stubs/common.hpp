@@ -58,6 +58,9 @@ public:
  std::map<std::string,bool> flags;
  bool setProperty(const char *k,const char *v) { ioContext();registryCalls++;strings[k]=v;return true; }
  bool setProperty(const char *k,uint64_t v,unsigned) { ioContext();registryCalls++;numbers[k]=v;return true; }
+ bool setProperty(const char *k,void *data,unsigned size) {
+  ioContext();registryCalls++;strings[k]=std::string(static_cast<char *>(data),size);return true;
+ }
  bool setProperty(const char *k,bool v) { ioContext();registryCalls++;flags[k]=v;return true; }
  void clear() { strings.clear();numbers.clear();flags.clear(); }
 };
