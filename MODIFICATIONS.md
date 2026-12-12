@@ -4,6 +4,7 @@
 
 - Keep the original macOS validation result and require a valid, untainted executable page before the existing bridge rules run. Record affected file blocks in a bounded journal and publish it from the existing service timer.
 - Monitor those blocks from the existing `rtlairlink-rtgd` service. Skip incomplete groups, distinguish locked pages from recently referenced pages, and log the first partial block when the state changes. The fallback is best effort and cannot guarantee residency under memory pressure.
+- Verify file-backed locks in the service, bound retries on transient errors, and resample cold groups just before reading. Report coverage for the known layout and distinguish a separate snapshot from a service lock result. Exercise the policy in native and sanitizer builds.
 - Add `--check-blocks`, tests for the journal and residency policy, and updated AWDL test fixtures. See [the test notes](docs/ISSUE_4.md) for limitations.
 
 ## 2026-12-09 (v1.1.0 — RTL8852CE/RTL8852BTE AWDL Unlock, BT Coex & Issues #2/#3)

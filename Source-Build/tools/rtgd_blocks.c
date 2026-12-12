@@ -12,6 +12,7 @@
 #include <IOKit/IOKitLib.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <stdio.h>
 #include <string.h>
@@ -27,17 +28,21 @@ enum source { NONE, LEGACY, JOURNAL };
 struct plan {
     enum source source;
     struct owly_file_blocks blocks;
+    unsigned missing, unexpected;
+    bool known_layout;
 };
 
 struct block {
     const char *addr;
     int lock_error;
     unsigned resident_mask;
+    unsigned retry_ticks, retries;
     bool locked;
 };
 
 struct report {
     unsigned total, resident, locked, warm, partial, absent, failed;
+    unsigned denied, pending_retry;
     int lock_error;
     uint32_t first_gap, gap_pages;
 };
@@ -71,12 +76,42 @@ static bool number_is(CFDictionaryRef props, CFStringRef key, int64_t expected) 
            CFNumberGetValue(value, kCFNumberSInt64Type, &n) && n == expected;
 }
 
+/* Use the observed 25G241 list to audit coverage, never to fill holes in
+ * a live journal. New layouts must supply their own offsets. */
+static struct owly_file_blocks layout_25g241(bool bt, bool dns) {
+    struct owly_file_blocks expected = {0};
+    if (bt) {
+        static const uint32_t offsets[] = {
+            0x1fc000, 0x228000, 0x238000, 0x33c000, 0x410000, 0x514000, 0xa78000, 0xaa4000
+        };
+        for (unsigned i = 0; i < sizeof(offsets)/sizeof(offsets[0]); ++i)
+            owly_note_block(&expected, OWLY_FILE_BLUETOOTHD, offsets[i]);
+    }
+    if (dns) owly_note_block(&expected, OWLY_FILE_WIFIP2PD, 0x34000);
+    return expected;
+}
+
+static unsigned count_missing(const struct owly_file_blocks *expected,
+                              const struct owly_file_blocks *observed) {
+    unsigned missing = 0;
+    for (unsigned i = 0; i < OWLY_MAX_FILE_BLOCKS; ++i) {
+        if (!expected->entries[i]) continue;
+        unsigned j = 0;
+        while (j < OWLY_MAX_FILE_BLOCKS && observed->entries[j] != expected->entries[i]) ++j;
+        if (j == OWLY_MAX_FILE_BLOCKS) ++missing;
+    }
+    return missing;
+}
+
 static struct plan decode_plan(CFDictionaryRef props, const char *os_build) {
     struct plan plan = {0};
     if (!props || CFDictionaryGetValue(props, CFSTR("OwlyEB1BT5RouteInstalled")) != kCFBooleanTrue)
         return plan;
     bool bt = CFDictionaryGetValue(props, CFSTR("OwlyEB1BT5Enabled")) == kCFBooleanTrue;
     bool dns = CFDictionaryGetValue(props, CFSTR("OwlyEB1P2PDNSEnabled")) == kCFBooleanTrue;
+    if (!bt && !dns) return plan;
+    CFTypeRef version = CFDictionaryGetValue(props, CFSTR("OwlyEB1Version"));
+    bool known = version && CFEqual(version, CFSTR("1.1.0")) && !strcmp(os_build, "25G241");
     CFTypeRef data = CFDictionaryGetValue(props, CFSTR(OWLY_FILE_BLOCKS_KEY));
     if (data) {
         if (CFGetTypeID(data) != CFDataGetTypeID() ||
@@ -92,23 +127,23 @@ static struct plan decode_plan(CFDictionaryRef props, const char *os_build) {
             if ((bt && id == OWLY_FILE_BLUETOOTHD) || (dns && id == OWLY_FILE_WIFIP2PD))
                 plan.blocks.entries[i] = entry;
         }
+        plan.known_layout = known;
+        if (known) {
+            struct owly_file_blocks expected = layout_25g241(bt, dns);
+            plan.missing = count_missing(&expected, &plan.blocks);
+            plan.unexpected = count_missing(&plan.blocks, &expected);
+        }
         return plan;
     }
 
     /* Upgrade before the next boot. Only this stock bridge/build combination
      * has verified file offsets. Never use this table for another layout. */
-    CFTypeRef version = CFDictionaryGetValue(props, CFSTR("OwlyEB1Version"));
-    if (!version || !CFEqual(version, CFSTR("1.1.0")) || strcmp(os_build, "25G241"))
-        return plan;
-    if (bt && number_is(props, CFSTR("OwlyEB1BT5PatchMask"), 0x3fff)) {
-        static const uint32_t offsets[] = {
-            0x1fc000, 0x228000, 0x238000, 0x33c000, 0x410000, 0x514000, 0xa78000, 0xaa4000
-        };
-        for (unsigned i = 0; i < sizeof(offsets)/sizeof(offsets[0]); ++i)
-            owly_note_block(&plan.blocks, OWLY_FILE_BLUETOOTHD, offsets[i]);
-    }
-    if (dns && number_is(props, CFSTR("OwlyEB1P2PDNSPatchMask"), 1))
-        owly_note_block(&plan.blocks, OWLY_FILE_WIFIP2PD, 0x34000);
+    if (!known) return plan;
+    plan.known_layout = true;
+    struct owly_file_blocks expected = layout_25g241(bt, dns);
+    plan.blocks = layout_25g241(bt && number_is(props, CFSTR("OwlyEB1BT5PatchMask"), 0x3fff),
+                               dns && number_is(props, CFSTR("OwlyEB1P2PDNSPatchMask"), 1));
+    plan.missing = count_missing(&expected, &plan.blocks);
     if (plan.blocks.entries[0]) plan.source = LEGACY;
     return plan;
 }
@@ -120,9 +155,9 @@ static struct plan read_plan(void) {
     if (!bridge) return plan;
     CFMutableDictionaryRef props = NULL;
     if (IORegistryEntryCreateCFProperties(bridge, &props, kCFAllocatorDefault, 0) == KERN_SUCCESS && props) {
-        char build[64] = {0};
+        static char build[64];
         size_t size = sizeof(build);
-        if (!CFDictionaryContainsKey(props, CFSTR(OWLY_FILE_BLOCKS_KEY)) &&
+        if (!build[0] &&
             sysctlbyname("kern.osversion", build, &size, NULL, 0) != 0) build[0] = 0;
         plan = decode_plan(props, build);
         CFRelease(props);
@@ -173,7 +208,31 @@ struct block_io {
     int (*lock)(const void *, size_t);
     bool (*reference)(const char *);
 };
-static const struct block_io system_io = { mincore, mlock, reference_block };
+/* Check only our own mapping. A wire count alone also describes a private
+ * copy, which no longer retains the file's pages. */
+static bool verified_file_wire(const void *addr, size_t len) {
+    const mach_vm_address_t start = (mach_vm_address_t)addr;
+    mach_vm_address_t region = start;
+    mach_vm_size_t size = 0;
+    natural_t depth = 1;
+    vm_region_submap_info_data_64_t info = {0};
+    mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+    kern_return_t rc = mach_vm_region_recurse(mach_task_self(), &region, &size, &depth,
+                                              (vm_region_recurse_info_t)&info, &count);
+    return rc == KERN_SUCCESS && region <= start && size >= len && start - region <= size - len &&
+           !info.is_submap && info.protection == VM_PROT_READ && info.external_pager &&
+           !info.shadow_depth && info.user_wired_count && !info.pages_dirtied;
+}
+
+static int lock_file_view(const void *addr, size_t len) {
+    if (mlock(addr, len)) return -1;
+    if (verified_file_wire(addr, len)) return 0;
+    munlock(addr, len);
+    errno = ENOTSUP;
+    return -1;
+}
+
+static const struct block_io system_io = { mincore, lock_file_view, reference_block };
 
 static int sample_block(const struct block_io *io, struct block *block, bool *referenced) {
     char vector[PAGES] = {0};
@@ -199,19 +258,32 @@ static void inspect_block(struct block *block, const struct block_io *io,
     bool referenced = false;
     int n = block->addr ? sample_block(io, block, &referenced) : -1;
     if (maintain && n == PAGES && !block->locked) {
-        /* At most one wire request per mapping. EPERM is normal for a
-         * signed in-use image. Do not retry with a private (COW) copy. */
-        if (!block->lock_error) {
+        /* Never retry a protection refusal. For a shortage, back off for
+         * 2, 8 and 32 complete samples. A partial group is never touched. */
+        if (!block->lock_error || (block->retry_ticks && --block->retry_ticks == 0)) {
             block->locked = !io->lock(block->addr, OWLY_FILE_BLOCK_BYTES);
-            if (!block->locked) block->lock_error = errno ? errno : EIO;
+            block->lock_error = block->locked ? 0 : (errno ? errno : EIO);
+            if (block->retries < 3 && (block->lock_error == EAGAIN ||
+                block->lock_error == ENOMEM || block->lock_error == EINTR)) {
+                block->retry_ticks = 2u << (2 * block->retries);
+                ++block->retries;
+            }
             n = sample_block(io, block, &referenced);
         }
+        /* A cold mapping may already be in the process of being reclaimed.
+         * Check for a gap again immediately before attempting a read. */
+        if (block->lock_error == ENOTSUP) n = -1;
+        if (n == PAGES && !block->locked && !referenced)
+            n = sample_block(io, block, &referenced);
         if (n == PAGES && !block->locked && !referenced) {
             if (!io->reference(block->addr)) n = -1;
             else n = sample_block(io, block, &referenced);
         }
     }
-    if (block->lock_error) report->lock_error = block->lock_error;
+    if (block->lock_error == EPERM || block->lock_error == EACCES) ++report->denied;
+    if (block->retry_ticks) ++report->pending_retry;
+    if (block->lock_error && (!report->lock_error || block->lock_error == EPERM))
+        report->lock_error = block->lock_error;
     if (n < 0) ++report->failed;
     else if (n == 0) ++report->absent;
     else if (n < PAGES) ++report->partial;
@@ -250,13 +322,29 @@ static struct report observe(struct monitor *m, struct plan plan, bool maintain)
     return report;
 }
 
-static void describe(char *buf, size_t size, const struct plan *plan, const struct report *r) {
+static bool matched_layout(const struct plan *plan) {
+    return plan->known_layout && !plan->blocks.overflow && !plan->missing && !plan->unexpected;
+}
+
+static bool complete_snapshot(const struct plan *plan, const struct report *r) {
+    return matched_layout(plan) && r->total && r->total == r->resident;
+}
+
+static void describe(char *buf, size_t size, const struct plan *plan, const struct report *r,
+                     bool snapshot) {
     const char *source = plan->source == JOURNAL ? "bridge-v1" :
                          plan->source == LEGACY ? "1.1.0-25G241" : "none";
-    int n = snprintf(buf, size, "blocks source=%s total=%u resident=%u locked=%u warm=%u "
-             "partial=%u absent=%u failed=%u overflow=%u lock_errno=%d",
-             source, r->total, r->resident, r->locked, r->warm, r->partial,
-             r->absent, r->failed, plan->blocks.overflow, r->lock_error);
+    const char *coverage = matched_layout(plan) ? "matched" :
+        plan->blocks.overflow || plan->missing ? "incomplete" :
+        plan->unexpected ? "different" : "unknown";
+    char locks[112];
+    if (snapshot) snprintf(locks, sizeof(locks), "locks=unobserved");
+    else snprintf(locks, sizeof(locks), "locked=%u lock_errno=%d denied=%u pending_retry=%u",
+                  r->locked, r->lock_error, r->denied, r->pending_retry);
+    int n = snprintf(buf, size, "blocks source=%s total=%u resident=%u warm=%u "
+             "partial=%u absent=%u failed=%u overflow=%u coverage=%s missing=%u unexpected=%u %s",
+             source, r->total, r->resident, r->warm, r->partial, r->absent, r->failed,
+             plan->blocks.overflow, coverage, plan->missing, plan->unexpected, locks);
     if (r->first_gap && n > 0 && (size_t)n < size) {
         const char *file = owly_block_file(r->first_gap) == OWLY_FILE_BLUETOOTHD ?
                            "bluetoothd" : "wifip2pd";
@@ -270,11 +358,13 @@ void rtgd_blocks_tick(uint64_t now_ms, void (*log_fn)(const char *, ...)) {
     if (now_ms < m->next_ms) return;
     m->next_ms = now_ms + 1000;
     struct plan plan = read_plan();
-    bool changed = plan.source != m->plan.source || plan.blocks.overflow != m->plan.blocks.overflow;
+    bool changed = plan.source != m->plan.source || plan.known_layout != m->plan.known_layout ||
+                   plan.missing != m->plan.missing || plan.unexpected != m->plan.unexpected ||
+                   memcmp(&plan.blocks, &m->plan.blocks, sizeof(plan.blocks));
     struct report current = observe(m, plan, true);
     if (changed || !m->reported || memcmp(&current, &m->last, sizeof(current))) {
-        char buf[256];
-        describe(buf, sizeof(buf), &plan, &current);
+        char buf[384];
+        describe(buf, sizeof(buf), &plan, &current, false);
         log_fn("%s", buf);
         m->reported = true;
         m->last = current;
@@ -289,9 +379,9 @@ void rtgd_blocks_stop(void) {
 int rtgd_blocks_check(void) {
     struct plan plan = read_plan();
     struct report current = observe(&monitor, plan, false);
-    char buf[256];
-    describe(buf, sizeof(buf), &plan, &current);
-    printf("Snapshot only (this process holds no locks)\n%s\n", buf);
+    char buf[384];
+    describe(buf, sizeof(buf), &plan, &current, true);
+    printf("Snapshot only (see service log for lock results)\n%s\n", buf);
     rtgd_blocks_stop();
-    return current.total && current.total == current.resident && !plan.blocks.overflow ? 0 : 1;
+    return complete_snapshot(&plan, &current) ? 0 : 1;
 }

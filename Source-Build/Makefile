@@ -411,9 +411,12 @@ driveravailtest:
 .PHONY: rtgd-hosttest
 rtgd-hosttest:
 	@mkdir -p $(BUILD_DIR)/out
+	@cc -O2 -Wall -Wextra -Werror -o $(BUILD_DIR)/out/rtgd_blocks_test_opt \
+	    tools/hosttest/rtgd_blocks_test.c -framework IOKit -framework CoreFoundation
+	@$(BUILD_DIR)/out/rtgd_blocks_test_opt
 	@cc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
 	    -o $(BUILD_DIR)/out/rtgd_blocks_test tools/hosttest/rtgd_blocks_test.c -framework IOKit -framework CoreFoundation
-	@ASAN_OPTIONS=detect_leaks=0 $(BUILD_DIR)/out/rtgd_blocks_test
+	@ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 $(BUILD_DIR)/out/rtgd_blocks_test
 
 hosttest: link scanrequesttest driveravailtest rtgd-hosttest
 	@cc -c -O1 -g -Wall -o $(BUILD_DIR)/out/host_kernel.o tools/hosttest/host_kernel.c

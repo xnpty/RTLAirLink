@@ -12,11 +12,25 @@ Apple's [public XNU decompression code](https://github.com/apple-oss-distributio
 
 The bridge records file IDs and block offsets in `OwlyEB1FileBlocksV1`. Recording uses fixed storage. Publication occurs on the existing status timer. The table holds at most 16 groups of 16 KiB. The existing Bluetooth and peer-to-peer rule sets and enable flags are unchanged.
 
-The service uses read-only shared mappings of the two fixed system file paths. It samples residency once per second, skips incomplete groups, and requests a lock once per complete mapping. If macOS refuses the lock, the service checks reference bits and reads its own view only when a complete group has gone cold. It checks residency again after the read. Monitoring stops and mappings are released when the associated entries disappear or the service exits.
+The service uses read-only shared mappings of the two fixed system file paths. It samples residency once per second, skips incomplete groups, and requests a lock on each complete mapping. The second service revision retries only transient errors (`EAGAIN`, `ENOMEM` or `EINTR`) after 2, 8 and 32 complete samples. It never retries a protection refusal on the same mapping. When macOS refuses a lock, the service checks reference bits. It samples the group again just before reading a cold group through its own view, then checks residency after the read. The service releases mappings when the associated entries disappear or the service exits.
 
-The compatibility table for a running v1.1.0 bridge requires the exact `25G241` build, known file sizes and corresponding complete rule masks. It covers eight Bluetooth blocks and one peer-to-peer block, 144 KiB total. A bridge journal takes precedence even when it is empty. Unsupported layouts are never guessed.
+The compatibility table for a running v1.1.0 bridge requires the exact `25G241` build, known file sizes and corresponding complete rule masks. It covers eight Bluetooth blocks and one peer-to-peer block, 144 KiB total. A bridge journal takes precedence even when it is empty. On the known build the service compares the journal against the expected offsets for enabled features. It never fills a gap in the journal with a guessed offset. On another build the service can observe a valid journal and reports coverage as unknown.
 
 **Limits.** Before the service starts or between samples, a page can still be reclaimed. A page can also disappear between sampling and reading. An incomplete group is left alone to avoid provoking a fault. The fallback cannot guarantee residency or repair an existing hash mismatch. The original shared-page behavior remains relevant. A durable fix would have to keep the system's file-backed data pristine.
+
+## What the lock test establishes
+
+On Intel build `25G241` the running root service received `EPERM` on the system views. The [XNU mlock implementation](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_mman.c#L1688-L1711) maps a protection failure to `EPERM` and resource shortage to `EAGAIN`. Repeating a denied call or raising the memory limit does not address that result.
+
+To isolate execution state, a separate test used the service code to inspect three read-only shared 16 KiB views of an ad-hoc signed test program and a byte-identical file with a separate inode. The user process had an unlimited memory lock limit. The probe released its views before changing execution state. It never opened a system daemon.
+
+| Test phase | Verified locks on test executable | Verified locks on inactive copy |
+| --- | --- | --- |
+| Before launch | 3/3 | 3/3 |
+| During execution | 0/3, all denied with `EPERM` | 3/3 |
+| After normal exit | 3/3 | 3/3 |
+
+In a separate private-mapping test, a successful lock produced dirty, private pages. Keeping those pages resident cannot retain the original file-backed pages. A sanitizer build also returned success on a test mapping with a zero user wire count. The second service revision checks the caller's own region for read-only protection, a file pager, no shadows or dirty pages, and a positive wire count before reporting a verified lock. A success it cannot verify is released and reported as a failure.
 
 ## Observe the next normal boot
 
@@ -31,14 +45,17 @@ grep 'blocks source=' /var/log/rtlairlink-rtgd.log | tail -12
 ps -o pid,lstart,etime,comm -p "$(pgrep -x bluetoothd)"
 ```
 
-The snapshot process only samples the cache. Read the service log for its actual lock results.
+The snapshot process only samples the cache. Read the service log for its actual lock results. The first trial printed `lock_errno=0` in this separate process even when the service recorded `EPERM`. The second revision prints `locks=unobserved` and exits zero only for a nonempty, fully resident, exactly matched set. This exit status does not establish that any lock succeeded.
 
 | Observation | Interpretation |
 | --- | --- |
 | `source=bridge-v1` | The running bridge has published its journal. The count can rise as code is used. |
 | `source=1.1.0-25G241` | The running bridge still uses the verified compatibility layout. |
 | `source=none` | No matching active layout is available. |
-| `locked` | Number of complete groups successfully locked by that process. |
+| `coverage` | `matched` means the observed and expected sets agree. `incomplete` indicates missing entries or overflow. `different` indicates additional entries. `unknown` means no reference layout was available. |
+| `missing`, `unexpected` | Counts of missing and additional blocks when the layout is known. |
+| `locked` | Number of complete groups with a verified file-backed lock in the service. |
+| `denied`, `pending_retry` | Counts of permission refusals and transient failures awaiting another attempt. |
 | `warm` | Number of complete unlocked groups with all reference bits set. These pages can still be reclaimed. |
 | `partial`, `absent`, `failed` | Incomplete, fully missing, or unobservable groups. |
 | `first_partial` and `resident_mask` | First partial block and its four page bits, low offset first. Mask `0x7` means page four is absent. |
@@ -51,4 +68,4 @@ If a relaunch occurs, capture the first kernel mismatch, the requested page offs
 /usr/bin/log show --last 15m --style compact --predicate 'process == "kernel" AND (eventMessage CONTAINS[c] "hash mismatch" OR eventMessage CONTAINS[c] "apfs_pagein")'
 ```
 
-Share only relevant lines after redacting device addresses, names, and other personal data. The Wi-Fi `hosttest_fakechip` exercises the simulated radio. `make -C Source-Build rtgd-hosttest` exercises the file policy on controlled input and a temporary file. APFS behavior and radio operation still need native observation.
+Share only relevant lines after redacting device addresses, names, and other personal data. The Wi-Fi `hosttest_fakechip` exercises the simulated radio. `make -C Source-Build rtgd-hosttest` exercises the file policy in native and sanitizer builds with controlled inputs and a temporary file. It also models all 16 page retention masks using synthetic buffers. Seven combinations retain the changed page while another page is missing. This count describes the model and gives no estimate of crash probability. APFS behavior and radio operation still need native observation.
