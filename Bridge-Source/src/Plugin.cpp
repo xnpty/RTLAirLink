@@ -16,15 +16,16 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
 #include <mach-o/loader.h>
-#include <mach/memory_object_types.h>
 #include <mach/task.h>
 #include <mach/vm_param.h>
+#include <mach/vm_prot.h>
 #include <kern/task.h>
+#include <kern/thread.h>
+#include <sys/kauth.h>
 #include <sys/proc.h>
 #include <sys/vnode.h>
 #include "owly_event_core.h"
 #include "OwlyStatus.hpp"
-#include "OwlyFileBlocks.h"
 #include "OwlyRuntime.hpp"
 #include "OwlyReadiness.hpp"
 #include "OwlyStartupPlan.hpp"
@@ -35,6 +36,7 @@
 #include "OwlyNativeVTable.hpp"
 #include "OwlyBT5Patch.hpp"
 #include "OwlyP2PDNSPatch.hpp"
+#include "OwlyUserCowPatch.hpp"
 
 extern bool ADDPR(startSuccess);
 
@@ -1033,74 +1035,252 @@ void loaded(void *, KernelPatcher &patcher, size_t id, mach_vm_address_t address
     updateReady();
 }
 
-using CsValidatePageFn = void (*)(vnode_t, memory_object_t, memory_object_offset_t,
-                                  const void *, int *, int *, int *);
-CsValidatePageFn origCsValidatePage = nullptr;
+using TaskSetMainThreadQosFn = void (*)(task_t, thread_t);
+using GetBsdTaskInfoFn = void *(*)(task_t);
+using GetTaskMapFn = vm_map_t (*)(task_t);
+using GetMapMinFn = vm_map_offset_t (*)(vm_map_t);
+using VmMapReadUserFn = kern_return_t (*)(vm_map_t, vm_map_address_t, void *, vm_size_t);
+using VmMapWriteUserFn = kern_return_t (*)(vm_map_t, const void *, vm_map_address_t, vm_size_t);
+using VmProtectFn = kern_return_t (*)(vm_map_t, vm_address_t, vm_size_t, boolean_t, vm_prot_t);
+using CsProcFn = void (*)(proc_t);
+
+TaskSetMainThreadQosFn origTaskSetMainThreadQos = nullptr;
+GetBsdTaskInfoFn fnGetBsdTaskInfo = nullptr;
+GetTaskMapFn fnGetTaskMap = nullptr;
+GetMapMinFn fnGetMapMin = nullptr;
+VmMapReadUserFn fnVmMapReadUser = nullptr;
+VmMapWriteUserFn fnVmMapWriteUser = nullptr;
+VmProtectFn fnVmProtect = nullptr;
+CsProcFn fnCsprocDisableEnforcement = nullptr;
+CsProcFn fnCsprocMarkInvalidAllowed = nullptr;
+kauth_listener_t userExecListener = nullptr;
+OwlyUserCowPatch::PendingExecTable pendingExecs;
+
 bool bt5PatchEnabled = false;
 bool p2pDnsPatchEnabled = false;
 uint32_t bt5PatchMask = 0;
 uint32_t p2pDnsPatchMask = 0;
+uint64_t totalCowPatchedPages = 0;
+uint64_t totalCowPatchFailures = 0;
 
-void patchedCsValidatePage(vnode_t vp, memory_object_t pager,
-                           memory_object_offset_t pageOffset, const void *data,
-                           int *validatedP, int *taintedP, int *nxP)
+struct KernelCowOps {
+    proc_t proc;
+    vm_map_t map;
+
+    bool readMem(uint64_t addr, void *dst, size_t size) const
+    {
+        return fnVmMapReadUser(map, static_cast<vm_map_address_t>(addr),
+                               dst, static_cast<vm_size_t>(size)) == KERN_SUCCESS;
+    }
+
+    bool readPage(uint64_t addr, void *dst, size_t size) const
+    {
+        return readMem(addr, dst, size);
+    }
+
+    bool writePage(uint64_t addr, const void *src, size_t size) const
+    {
+        return fnVmMapWriteUser(map, src, static_cast<vm_map_address_t>(addr),
+                                static_cast<vm_size_t>(size)) == KERN_SUCCESS;
+    }
+
+    bool protectPage(uint64_t addr, size_t size, bool setMax, vm_prot_t prot) const
+    {
+        return fnVmProtect(map, static_cast<vm_address_t>(addr),
+                           static_cast<vm_size_t>(size), setMax ? TRUE : FALSE, prot) == KERN_SUCCESS;
+    }
+
+    void prepareProcess() const
+    {
+        fnCsprocDisableEnforcement(proc);
+        fnCsprocMarkInvalidAllowed(proc);
+    }
+};
+
+void recordCowFailure()
 {
-    if (!origCsValidatePage) return;
-    origCsValidatePage(vp, pager, pageOffset, data, validatedP, taintedP, nxP);
-    if (!vp || !data || !owly_valid_code_page(validatedP, taintedP, nxP)) return;
-    char path[256];
-    int len = static_cast<int>(sizeof(path));
-    if (vn_getpath(vp, path, &len) != 0) return;
-    if (bt5PatchEnabled && OwlyBT5Patch::isBluetoothdPath(path)) {
-        const uint32_t applied = OwlyBT5Patch::applyPagePatches(
-            static_cast<uint8_t *>(const_cast<void *>(data)), PAGE_SIZE);
-        if (applied) {
-            OwlyStatus::fileBlock(OWLY_FILE_BLUETOOTHD, pageOffset);
-            const uint32_t prev = __atomic_fetch_or(&bt5PatchMask, applied, __ATOMIC_ACQ_REL);
-            const uint32_t combined = prev | applied;
-            if (combined != prev) {
-                OwlyStatus::number("OwlyEB1BT5PatchMask", combined);
-                if (combined == OwlyBT5Patch::kAllRulesMask) {
-                    IOLog("OwlyEB1: BT5 bluetoothd patches complete mask=0x%x (all 14 rules)\n",
-                          static_cast<unsigned>(combined));
-                } else if ((combined & OwlyBT5Patch::kCoreRulesMask) == OwlyBT5Patch::kCoreRulesMask &&
-                           (prev & OwlyBT5Patch::kCoreRulesMask) != OwlyBT5Patch::kCoreRulesMask) {
-                    IOLog("OwlyEB1: BT5 bluetoothd core rules 1-9 applied mask=0x%x "
-                          "(RPA bridge rules 10-14 pending/skipped if build differs from 25G241)\n",
-                          static_cast<unsigned>(combined));
-                } else if ((combined & OwlyBT5Patch::kRpaBridgeRulesMask) !=
-                           (prev & OwlyBT5Patch::kRpaBridgeRulesMask)) {
-                    IOLog("OwlyEB1: BT5 bluetoothd partial RPA bridge mask=0x%x\n",
-                          static_cast<unsigned>(combined));
-                }
+    const auto fails = __atomic_add_fetch(&totalCowPatchFailures, 1, __ATOMIC_RELAXED);
+    OwlyStatus::number("OwlyEB1UserCowPatchFailures", fails);
+}
+
+int userExecFileopListener(kauth_cred_t, void *, kauth_action_t action,
+                           uintptr_t arg0, uintptr_t arg1, uintptr_t, uintptr_t)
+{
+    if (action != KAUTH_FILEOP_EXEC) return KAUTH_RESULT_DEFER;
+    char pathBuf[256];
+    const char *path = reinterpret_cast<const char *>(arg1);
+    if (!path && arg0) {
+        int len = static_cast<int>(sizeof(pathBuf));
+        if (vn_getpath(reinterpret_cast<vnode_t>(arg0), pathBuf, &len) == 0)
+            path = pathBuf;
+    }
+    if (path) {
+        if (bt5PatchEnabled && OwlyBT5Patch::isBluetoothdPath(path)) {
+            if (!pendingExecs.record(reinterpret_cast<uintptr_t>(current_thread()),
+                                     OwlyUserCowPatch::Target::Bluetoothd)) {
+                recordCowFailure();
             }
-        }
-    } else if (p2pDnsPatchEnabled && OwlyP2PDNSPatch::isWifip2pdPath(path)) {
-        const uint32_t applied = OwlyP2PDNSPatch::applyPagePatches(
-            static_cast<uint8_t *>(const_cast<void *>(data)), PAGE_SIZE);
-        if (applied) {
-            OwlyStatus::fileBlock(OWLY_FILE_WIFIP2PD, pageOffset);
-            const uint32_t prev = __atomic_fetch_or(&p2pDnsPatchMask, applied, __ATOMIC_ACQ_REL);
-            const uint32_t combined = prev | applied;
-            if (combined != prev) {
-                OwlyStatus::number("OwlyEB1P2PDNSPatchMask", combined);
-                IOLog("OwlyEB1: wifip2pd D2D AAAA guard applied mask=0x%x\n",
-                      static_cast<unsigned>(combined));
+        } else if (p2pDnsPatchEnabled && OwlyP2PDNSPatch::isWifip2pdPath(path)) {
+            if (!pendingExecs.record(reinterpret_cast<uintptr_t>(current_thread()),
+                                     OwlyUserCowPatch::Target::Wifip2pd)) {
+                recordCowFailure();
             }
         }
     }
+    return KAUTH_RESULT_DEFER;
+}
+
+void patchTargetProcessCow(task_t task, OwlyUserCowPatch::Target target)
+{
+    static_assert(sizeof(vm_address_t) == 8 && sizeof(vm_map_address_t) == 8,
+                  "64-bit user VM addresses required");
+    proc_t p = static_cast<proc_t>(fnGetBsdTaskInfo(task));
+    vm_map_t map = fnGetTaskMap(task);
+    if (!p || !map) {
+        recordCowFailure();
+        return;
+    }
+
+    char comm[32] {};
+    proc_name(proc_pid(p), comm, sizeof(comm));
+    if (!OwlyUserCowPatch::processNameMatches(target, comm))
+        return;
+
+    const uint64_t imageBase = static_cast<uint64_t>(fnGetMapMin(map));
+    if (!imageBase) {
+        recordCowFailure();
+        return;
+    }
+
+    constexpr size_t kMaxCmdBuf = 32 * 1024;
+    auto *cmdBuf = static_cast<uint8_t *>(IOMalloc(kMaxCmdBuf));
+    auto *pageBuf = static_cast<uint8_t *>(IOMalloc(PAGE_SIZE));
+    if (!cmdBuf || !pageBuf) {
+        if (cmdBuf) IOFree(cmdBuf, kMaxCmdBuf);
+        if (pageBuf) IOFree(pageBuf, PAGE_SIZE);
+        recordCowFailure();
+        return;
+    }
+
+    KernelCowOps ops {p, map};
+    OwlyUserCowPatch::TextRange text {};
+    const bool parsed = OwlyUserCowPatch::parseTextSegment(
+        [&ops](uint64_t addr, void *dst, size_t size) { return ops.readMem(addr, dst, size); },
+        imageBase, cmdBuf, kMaxCmdBuf, text);
+    if (!parsed) {
+        IOFree(pageBuf, PAGE_SIZE);
+        IOFree(cmdBuf, kMaxCmdBuf);
+        recordCowFailure();
+        IOLog("OwlyEB1: failed to parse __TEXT for target=%u\n", static_cast<unsigned>(target));
+        return;
+    }
+
+    OwlyUserCowPatch::PatchResult result {};
+    if (target == OwlyUserCowPatch::Target::Bluetoothd) {
+        result = OwlyUserCowPatch::applyTextCowPatches(
+            ops, text.base, text.size, pageBuf, PAGE_SIZE, OwlyBT5Patch::kAllRulesMask,
+            [](uint8_t *buf, size_t sz, uint32_t skip) {
+                return OwlyBT5Patch::applyPagePatches(buf, sz, skip);
+            });
+    } else if (target == OwlyUserCowPatch::Target::Wifip2pd) {
+        result = OwlyUserCowPatch::applyTextCowPatches(
+            ops, text.base, text.size, pageBuf, PAGE_SIZE, OwlyP2PDNSPatch::kAllRulesMask,
+            [](uint8_t *buf, size_t sz, uint32_t skip) {
+                return OwlyP2PDNSPatch::applyPagePatches(buf, sz, skip);
+            });
+    }
+
+    IOFree(pageBuf, PAGE_SIZE);
+    IOFree(cmdBuf, kMaxCmdBuf);
+
+    if (result.patchedPages > 0) {
+        const auto totalPages = __atomic_add_fetch(&totalCowPatchedPages, result.patchedPages, __ATOMIC_RELAXED);
+        OwlyStatus::number("OwlyEB1UserCowPatchedPages", totalPages);
+    }
+    if (result.failures > 0) {
+        const auto totalFails = __atomic_add_fetch(&totalCowPatchFailures, result.failures, __ATOMIC_RELAXED);
+        OwlyStatus::number("OwlyEB1UserCowPatchFailures", totalFails);
+    }
+
+    if (target == OwlyUserCowPatch::Target::Bluetoothd) {
+        __atomic_store_n(&bt5PatchMask, result.appliedMask, __ATOMIC_RELEASE);
+        OwlyStatus::number("OwlyEB1BT5PatchMask", result.appliedMask);
+        if (result.appliedMask == OwlyBT5Patch::kAllRulesMask) {
+            IOLog("OwlyEB1: BT5 bluetoothd COW patches complete mask=0x%x pages=%u failures=%u\n",
+                  static_cast<unsigned>(result.appliedMask),
+                  static_cast<unsigned>(result.patchedPages),
+                  static_cast<unsigned>(result.failures));
+        } else {
+            IOLog("OwlyEB1: BT5 bluetoothd COW patches mask=0x%x pages=%u failures=%u\n",
+                  static_cast<unsigned>(result.appliedMask),
+                  static_cast<unsigned>(result.patchedPages),
+                  static_cast<unsigned>(result.failures));
+        }
+    } else if (target == OwlyUserCowPatch::Target::Wifip2pd) {
+        __atomic_store_n(&p2pDnsPatchMask, result.appliedMask, __ATOMIC_RELEASE);
+        OwlyStatus::number("OwlyEB1P2PDNSPatchMask", result.appliedMask);
+        IOLog("OwlyEB1: wifip2pd D2D AAAA COW guard mask=0x%x pages=%u failures=%u\n",
+              static_cast<unsigned>(result.appliedMask),
+              static_cast<unsigned>(result.patchedPages),
+              static_cast<unsigned>(result.failures));
+    }
+}
+
+void hookedTaskSetMainThreadQos(task_t task, thread_t mainThread)
+{
+    if (origTaskSetMainThreadQos) origTaskSetMainThreadQos(task, mainThread);
+    const auto target = pendingExecs.take(reinterpret_cast<uintptr_t>(current_thread()));
+    if (target != OwlyUserCowPatch::Target::None && task)
+        patchTargetProcessCow(task, target);
 }
 
 void bt5PatcherLoaded(void *, KernelPatcher &patcher)
 {
-    KernelPatcher::RouteRequest request("_cs_validate_page", patchedCsValidatePage, origCsValidatePage);
-    const bool ok = patcher.routeMultipleLong(KernelPatcher::KernelID, &request, 1) &&
-                    origCsValidatePage != nullptr;
-    OwlyStatus::flag("OwlyEB1BT5RouteInstalled", ok);
-    if (!ok) {
+    auto solve = [&patcher](const char *sym) -> mach_vm_address_t {
+        const auto addr = patcher.solveSymbol(KernelPatcher::KernelID, sym);
         patcher.clearError();
-        IOLog("OwlyEB1: _cs_validate_page route failed; userspace page patches inactive\n");
+        return addr;
+    };
+
+    fnGetBsdTaskInfo = reinterpret_cast<GetBsdTaskInfoFn>(solve("_get_bsdtask_info"));
+    fnGetTaskMap = reinterpret_cast<GetTaskMapFn>(solve("_get_task_map"));
+    fnGetMapMin = reinterpret_cast<GetMapMinFn>(solve("_get_map_min"));
+    fnVmMapReadUser = reinterpret_cast<VmMapReadUserFn>(solve("_vm_map_read_user"));
+    fnVmMapWriteUser = reinterpret_cast<VmMapWriteUserFn>(solve("_vm_map_write_user"));
+    fnVmProtect = reinterpret_cast<VmProtectFn>(solve("_vm_protect"));
+    fnCsprocDisableEnforcement = reinterpret_cast<CsProcFn>(solve("_csproc_disable_enforcement"));
+    fnCsprocMarkInvalidAllowed = reinterpret_cast<CsProcFn>(solve("_csproc_mark_invalid_allowed"));
+
+    if (!fnGetBsdTaskInfo || !fnGetTaskMap || !fnGetMapMin ||
+        !fnVmMapReadUser || !fnVmMapWriteUser || !fnVmProtect ||
+        !fnCsprocDisableEnforcement || !fnCsprocMarkInvalidAllowed) {
+        OwlyStatus::flag("OwlyEB1BT5RouteInstalled", false);
+        IOLog("OwlyEB1: missing kernel VM/CS helper symbol; user COW patches inactive\n");
+        return;
     }
+
+    userExecListener = kauth_listen_scope(KAUTH_SCOPE_FILEOP, userExecFileopListener, nullptr);
+    if (!userExecListener) {
+        OwlyStatus::flag("OwlyEB1BT5RouteInstalled", false);
+        IOLog("OwlyEB1: kauth_listen_scope(FILEOP) failed; user COW patches inactive\n");
+        return;
+    }
+
+    KernelPatcher::RouteRequest request("_task_set_main_thread_qos",
+                                        hookedTaskSetMainThreadQos, origTaskSetMainThreadQos);
+    const bool ok = patcher.routeMultipleLong(KernelPatcher::KernelID, &request, 1) &&
+                    origTaskSetMainThreadQos != nullptr;
+    if (!ok) {
+        kauth_unlisten_scope(userExecListener);
+        userExecListener = nullptr;
+        patcher.clearError();
+        OwlyStatus::flag("OwlyEB1BT5RouteInstalled", false);
+        IOLog("OwlyEB1: _task_set_main_thread_qos route failed; user COW patches inactive\n");
+        return;
+    }
+
+    OwlyStatus::flag("OwlyEB1BT5RouteInstalled", true);
+    IOLog("OwlyEB1: private-COW exec patcher active (shared UBC pages untouched)\n");
 }
 
 void startPlugin()
@@ -1141,7 +1321,7 @@ void startPlugin()
         const auto bt5Res = lilu.onPatcherLoad(bt5PatcherLoaded);
         OwlyStatus::number("OwlyEB1BT5RegisterResult", static_cast<uint64_t>(bt5Res));
         if (bt5Res != LiluAPI::Error::NoError)
-            IOLog("OwlyEB1: _cs_validate_page patcher registration failed code=%u\n", static_cast<unsigned>(bt5Res));
+            IOLog("OwlyEB1: user exec COW patcher registration failed code=%u\n", static_cast<unsigned>(bt5Res));
     }
 }
 const char *disableArguments[] = {"-owlyeb1off"};

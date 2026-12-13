@@ -87,7 +87,9 @@ Slot slots[] = {
     {"OwlyEB1BT5RouteInstalled", Flag, 0, nullptr, false},
     {"OwlyEB1BT5PatchMask", Number, 0, nullptr, false},
     {"OwlyEB1P2PDNSEnabled", Flag, 0, nullptr, false},
-    {"OwlyEB1P2PDNSPatchMask", Number, 0, nullptr, false}
+    {"OwlyEB1P2PDNSPatchMask", Number, 0, nullptr, false},
+    {"OwlyEB1UserCowPatchedPages", Number, 0, nullptr, false},
+    {"OwlyEB1UserCowPatchFailures", Number, 0, nullptr, false}
 };
 
 Slot *find(const char *key, Kind kind)

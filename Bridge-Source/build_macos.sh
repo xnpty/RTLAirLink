@@ -87,6 +87,14 @@ build_main() (
     "$OUT_DIR/objects/p2p-dns-patch-check" > "$OUT_DIR/report/p2p-dns-patch-check.txt" 2>&1
     cat "$OUT_DIR/report/p2p-dns-patch-check.txt"
 
+    # Per-process private COW exec patching logic and Mach-O __TEXT bounds checks.
+    "$CLANGXX" -arch x86_64 -isysroot "$MACOS_SDK" \
+        -std=c++17 -O1 -g -Wall -Wextra -Werror -pthread \
+        -fsanitize=address,undefined -fno-omit-frame-pointer \
+        -Isrc tests/test_user_cow_patch.cpp -o "$OUT_DIR/objects/user-cow-patch-check"
+    "$OUT_DIR/objects/user-cow-patch-check" > "$OUT_DIR/report/user-cow-patch-check.txt" 2>&1
+    cat "$OUT_DIR/report/user-cow-patch-check.txt"
+
     COMMON=(-arch x86_64 -mmacosx-version-min=13.0 -isysroot "$MACOS_SDK"
         -nostdinc -isystem "$RESOURCE_DIR/include" -I "$MKSDK/Headers"
         -I "$KIT_DIR/vendor/Lilu" -I "$KIT_DIR/src"

@@ -110,6 +110,8 @@ static struct plan decode_plan(CFDictionaryRef props, const char *os_build) {
     bool bt = CFDictionaryGetValue(props, CFSTR("OwlyEB1BT5Enabled")) == kCFBooleanTrue;
     bool dns = CFDictionaryGetValue(props, CFSTR("OwlyEB1P2PDNSEnabled")) == kCFBooleanTrue;
     if (!bt && !dns) return plan;
+    if (CFDictionaryGetValue(props, CFSTR("OwlyEB1UserCowPatchedPages")) != NULL)
+        return plan;
     CFTypeRef version = CFDictionaryGetValue(props, CFSTR("OwlyEB1Version"));
     bool known = version && CFEqual(version, CFSTR("1.1.0")) && !strcmp(os_build, "25G241");
     CFTypeRef data = CFDictionaryGetValue(props, CFSTR(OWLY_FILE_BLOCKS_KEY));

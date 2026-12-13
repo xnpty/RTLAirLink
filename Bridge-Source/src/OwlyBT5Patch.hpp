@@ -766,17 +766,24 @@ inline bool applyZeroCaveRule(uint8_t *page, size_t pageSize, const ZeroCaveRule
     return false;
 }
 
-inline uint32_t applyPagePatches(uint8_t *page, size_t pageSize)
+inline uint32_t applyPagePatches(uint8_t *page, size_t pageSize, uint32_t skipMask)
 {
     if (!page || pageSize == 0) return 0;
     uint32_t mask = 0;
     for (const auto &rule : kRules) {
+        if (rule.bit & skipMask) continue;
         if (applyRule(page, pageSize, rule))
             mask |= rule.bit;
     }
-    if (applyZeroCaveRule(page, pageSize, kRpaBridgeCave))
+    if (!(kRpaBridgeCave.bit & skipMask) &&
+        applyZeroCaveRule(page, pageSize, kRpaBridgeCave))
         mask |= kRpaBridgeCave.bit;
     return mask;
+}
+
+inline uint32_t applyPagePatches(uint8_t *page, size_t pageSize)
+{
+    return applyPagePatches(page, pageSize, 0);
 }
 
 } // namespace OwlyBT5Patch
