@@ -6,7 +6,7 @@
 
 - **Wi-Fi native macOS:** Đầy đủ Wi-Fi cá nhân (**Open / WPA2 / WPA3 SAE + PMF**), **Wi-Fi doanh nghiệp (`802.1X` / `WPA2-Enterprise` / PEAP / EAP-TLS / EAP-TTLS / eduroam)**, Mesh Roaming `802.11k/v/r`, Dịch vụ Định vị và **S3 Sleep/Wake** hoạt động ổn định.
 - **Apple Continuity:** **AirDrop 802.11ax native** (đo thực tế tới `65.4 MB/s` trên RTL8852BE, 2 chiều, có router và không router, `0` PTO / `0` DELBA), **Instant Hotspot 5 GHz WPA3** (nối trực tiếp kể cả khi không mở Cài đặt trên iPhone), **Handoff**, **Universal Clipboard**, **Continuity Camera**, **Sidecar**, **Auto Unlock** và **iPhone Mirroring 60 fps**.
-- **Tình trạng hỗ trợ phần cứng:** **RTL8852BE** (Wi-Fi 6) đã được kiểm thử và xác minh đầy đủ trên phần cứng thật. **RTL8852CE** (Wi-Fi 6E) và **RTL8852BTE** (Wi-Fi 6) hiện đã được **mở khóa toàn bộ đường truyền AWDL / AirDrop 802.11ax HE-SU & Continuity native** (bao gồm tự mở rộng A-MSDU `7,800 B` trên SRAM `448 KB` của RTL8852CE và vá lỗi nối mạng `-95` của RTL8852BTE) — **rất hoan nghênh cộng đồng dùng RTL8852CE & RTL8852BTE tham gia test và gửi log**. Driver và firmware cho `RTL8851BE`, `RTL8852AE`, `RTL8922AE`, `RTL8922DE` cũng đã đóng gói sẵn.
+- **Tình trạng hỗ trợ phần cứng:** **RTL8852BE** (Wi-Fi 6) đã được kiểm thử và xác minh đầy đủ trên phần cứng thật (Wi-Fi + AirDrop/Continuity). **RTL8922AE** (Wi-Fi 7) đã được **cộng đồng xác nhận hoạt động Wi-Fi (`802.11ax` tới `1,200 Mbps` MCS 11) và Bluetooth** ([#7](https://github.com/xnpty/RTLAirLink/issues/7); AWDL native thế hệ `BE` đang chờ bringup). **RTL8852CE** (Wi-Fi 6E) và **RTL8852BTE** (Wi-Fi 6) hiện đã được **mở khóa toàn bộ đường truyền AWDL / AirDrop 802.11ax HE-SU & Continuity native** (bao gồm tự mở rộng A-MSDU `7,800 B` trên SRAM `448 KB` của RTL8852CE và vá lỗi nối mạng `-95` của RTL8852BTE) — **rất hoan nghênh cộng đồng dùng RTL8852CE & RTL8852BTE tham gia test và gửi log**. Driver và firmware cho `RTL8851BE`, `RTL8852AE` và `RTL8922DE` cũng đã đóng gói sẵn.
 
 **Nghiên cứu, thiết kế và triển khai bởi Anh Tài (`xnpty`) — RTLAirLink / Owly.**
 
@@ -84,17 +84,19 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-
 
 ## Danh sách card Realtek PCIe hỗ trợ
 
-**RTL8852BE** (Wi-Fi 6) đã được xác minh đầy đủ trên phần cứng thật. **RTL8852BTE** (`10ec:b520`) và **RTL8852CE** (`10ec:c852`) hiện đã được **mở khóa toàn diện cả 11 cổng AWDL 802.11ax HE-SU, RX/TX BlockAck, CAM và Continuity** và sẵn sàng cho cộng đồng kiểm thử trên máy thật.
+**RTL8852BE** (Wi-Fi 6) đã được xác minh đầy đủ trên phần cứng thật, và **RTL8922AE** (Wi-Fi 7) đã được **cộng đồng xác nhận hoạt động Wi-Fi (`en1`) và Bluetooth** ([#7](https://github.com/xnpty/RTLAirLink/issues/7)). **RTL8852BTE** (`10ec:b520`) và **RTL8852CE** (`10ec:c852`) hiện đã được **mở khóa toàn diện cả 11 cổng AWDL 802.11ax HE-SU, RX/TX BlockAck, CAM và Continuity** và sẵn sàng cho cộng đồng kiểm thử trên máy thật.
 
 | Mẫu card | PCI ID (`10ec:xxxx`) | Chuẩn Wi-Fi | Wi-Fi (`en1`) | AirDrop / AWDL (`awdl0`) |
 | --- | --- | --- | --- | --- |
 | **RTL8852BE** | `10ec:b852`, `10ec:b85b` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Đã kiểm thử (Verified)** | **Đã kiểm thử đầy đủ** (HE-SU tới `65.4 MB/s` thực tế / `76.2 MB/s` wire, Instant Hotspot, S3 Sleep/Wake, đầy đủ Continuity) |
+| **RTL8922AE** | `10ec:8922`, `10ec:892b` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Cộng đồng đã xác nhận** (`802.11ax` tới `1,200 Mbps` MCS 11 trên 5 GHz 80 MHz; BT ổn định 2+ ngày trên `v1.1.0` — [#7](https://github.com/xnpty/RTLAirLink/issues/7)) | **Chưa mở khóa** (phần cứng dual-`chanctx`, `chanctx=2`; các cổng CAM/H2C AWDL thế hệ Wi-Fi 7 `BE` chưa được nối — chờ bringup) |
 | **RTL8852BTE** | `10ec:b520` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Đã mở khóa — Cần tester** (vá lỗi nối mạng `-95` + BT coex) | **Đã mở khóa AWDL AX HE-SU đầy đủ — Cần tester** (mở trọn 11 cổng CAM/BA/RX/TX, cùng kiến trúc dual-`chanctx` với 8852BE) |
 | **RTL8852CE** | `10ec:c852` | Wi-Fi 6E (802.11ax, 2×2, 160 MHz) | **Đã mở khóa — Cần tester** (mật khẩu inline + BT coex) | **Đã mở khóa AWDL AX HE-SU đầy đủ — Cần tester** (mở trọn 11 cổng CAM/BA/RX/TX; tự mở lên `7,800 B` A-MSDU 5-subframe & burst `256`-MPDU trên SRAM `448 KB`) |
 | **RTL8851BE** | `10ec:b851` | Wi-Fi 6 (802.11ax, 1×1, 80 MHz) | **Cần kiểm thử** (đã nhúng driver & FW) | **Giới hạn phần cứng** (không có dual hardware channel context, `chanctx=0`) |
 | **RTL8852AE** | `10ec:8852`, `10ec:a85a` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Cần kiểm thử** (đã nhúng driver & FW) | **Giới hạn phần cứng** (firmware thiếu dual channel context / beacon filtering, `chanctx=1`) |
-| **RTL8922AE** | `10ec:8922`, `10ec:892b` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Cần kiểm thử** (đã nhúng driver & FW) | **Cần kiểm thử phần cứng** (thế hệ Wi-Fi 7 `BE`, chờ máy thật kiểm thử và mở khóa) |
-| **RTL8922DE** | `10ec:892d`, `10ec:882d`, `10ec:895d` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Cần kiểm thử** (đã nhúng driver & FW) | **Cần kiểm thử phần cứng** (thế hệ Wi-Fi 7 `BE`, chờ máy thật kiểm thử và mở khóa) |
+| **RTL8922DE** | `10ec:892d`, `10ec:882d`, `10ec:895d` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Cần kiểm thử** (đã nhúng driver & FW) | **Chưa mở khóa** (thế hệ Wi-Fi 7 `BE`, `chanctx=2`; chờ bringup thế hệ `BE` & kiểm thử máy thật) |
+
+*Lưu ý: Stack `IO80211FamilyLegacy` của macOS hiện chỉ hỗ trợ tối đa PHY `802.11ax` (Wi-Fi 6); trên các card Wi-Fi 6E / Wi-Fi 7 (`RTL8852CE`, `RTL8922AE`, `RTL8922DE`), băng tần 6 GHz ở chế độ chỉ nghe (listen-only). Thông tin Hệ thống có thể hiển thị `AirDrop: Được hỗ trợ` trên `RTL8922AE`/`RTL8922DE`, tuy nhiên các cổng CAM/H2C AWDL native hiện mới mở cho `RTL8852BE`, `RTL8852BTE` và `RTL8852CE`.*
 
 > **Mời cộng đồng dùng RTL8852CE & RTL8852BTE tham gia kiểm thử:** Cả hai dòng card nay đã được mở trọn bộ AirDrop 802.11ax HE-SU, S3 Sleep/Wake, Mesh Roaming 802.11k/v/r, Instant Hotspot và BT 5.0 Continuity của RTLAirLink. Nếu bạn đang dùng `RTL8852CE` hoặc `RTL8852BTE` (hoặc `RTL8851BE`/`8852AE`/`8922AE`/`8922DE`), hãy cài thử và mở GitHub Issue kèm `sudo rtlairlinkctl status`, `sudo rtlairlinkctl log` và tốc độ AirDrop đo được!
 

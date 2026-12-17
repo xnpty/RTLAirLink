@@ -6,7 +6,7 @@
 
 - **Native macOS Wi-Fi:** Personal (**Open / WPA2 / WPA3 SAE + PMF**), **Enterprise Wi-Fi (`802.1X` / `WPA2-Enterprise` / PEAP / EAP-TLS / EAP-TTLS / eduroam)**, 802.11k/v/r Mesh Roaming, Location Services, and working **S3 Sleep/Wake**.
 - **Apple Continuity:** **Native 802.11ax AirDrop** (measured up to `65.4 MB/s` e2e on RTL8852BE, two-way, router & routerless, `0` PTO / `0` DELBA), **5 GHz WPA3 Instant Hotspot** (even outside iPhone Settings), **Handoff**, **Universal Clipboard**, **Continuity Camera**, **Sidecar**, **Auto Unlock**, and **60 fps iPhone Mirroring**.
-- **Hardware status:** **RTL8852BE** (Wi-Fi 6) is tested and verified on real hardware. **RTL8852CE** (Wi-Fi 6E) and **RTL8852BTE** (Wi-Fi 6) now have the **full native 802.11ax HE-SU AWDL / AirDrop / Continuity path unlocked** (including RTL8852CE's `448 KB` SRAM / `7,800 B` A-MSDU scaling and RTL8852BTE's `-95` join fix) — **community testers with RTL8852CE & RTL8852BTE hardware are welcome to test and share logs**. Drivers and firmware for `RTL8851BE`, `RTL8852AE`, `RTL8922AE`, and `RTL8922DE` are also bundled.
+- **Hardware status:** **RTL8852BE** (Wi-Fi 6) is fully tested and verified on real hardware (Wi-Fi + AirDrop/Continuity). **RTL8922AE** (Wi-Fi 7) is **community-verified for Wi-Fi (`802.11ax` up to `1,200 Mbps` MCS 11) and Bluetooth** ([#7](https://github.com/xnpty/RTLAirLink/issues/7); native `BE`-gen AWDL pending bringup). **RTL8852CE** (Wi-Fi 6E) and **RTL8852BTE** (Wi-Fi 6) now have the **full native 802.11ax HE-SU AWDL / AirDrop / Continuity path unlocked** (including RTL8852CE's `448 KB` SRAM / `7,800 B` A-MSDU scaling and RTL8852BTE's `-95` join fix) — **community testers with RTL8852CE & RTL8852BTE hardware are welcome to test and share logs**. Drivers and firmware for `RTL8851BE`, `RTL8852AE`, and `RTL8922DE` are also bundled.
 
 **Research, architecture, and implementation by Anh Tài (`xnpty`) — RTLAirLink / Owly.**
 
@@ -84,17 +84,19 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-
 
 ## Supported Realtek PCIe Cards
 
-**RTL8852BE** (Wi-Fi 6) is fully verified on real hardware. **RTL8852BTE** (`10ec:b520`) and **RTL8852CE** (`10ec:c852`) now have the **complete native 802.11ax HE-SU AWDL, RX/TX BlockAck, CAM, and Continuity stack unlocked** and are ready for community hardware verification.
+**RTL8852BE** (Wi-Fi 6) is fully verified on real hardware, and **RTL8922AE** (Wi-Fi 7) is **community-verified for Wi-Fi (`en1`) and Bluetooth** ([#7](https://github.com/xnpty/RTLAirLink/issues/7)). **RTL8852BTE** (`10ec:b520`) and **RTL8852CE** (`10ec:c852`) now have the **complete native 802.11ax HE-SU AWDL, RX/TX BlockAck, CAM, and Continuity stack unlocked** and are ready for community hardware verification.
 
 | Card Model | PCI IDs (`10ec:xxxx`) | Wi-Fi Standard | Wi-Fi (`en1`) | AirDrop / AWDL (`awdl0`) |
 | --- | --- | --- | --- | --- |
 | **RTL8852BE** | `10ec:b852`, `10ec:b85b` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Tested & Verified** | **Tested & Verified** (HE-SU up to `65.4 MB/s` e2e / `76.2 MB/s` wire, Instant Hotspot, S3 Sleep/Wake, full Continuity) |
+| **RTL8922AE** | `10ec:8922`, `10ec:892b` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Community Verified** (`802.11ax` up to `1,200 Mbps` MCS 11 on 5 GHz 80 MHz; BT stable 2+ days on `v1.1.0` — [#7](https://github.com/xnpty/RTLAirLink/issues/7)) | **Not Yet Unlocked** (dual-`chanctx` hardware, `chanctx=2`; Wi-Fi 7 `BE`-gen CAM/H2C gates not yet wired — pending bringup) |
 | **RTL8852BTE** | `10ec:b520` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Unlocked — Testers Wanted** (`-95` join fix + BT coex fix) | **Full AX HE-SU AWDL Unlocked — Testers Wanted** (all 11 AX CAM/BA/RX/TX gates open, same dual-`chanctx` class as 8852BE) |
 | **RTL8852CE** | `10ec:c852` | Wi-Fi 6E (802.11ax, 2×2, 160 MHz) | **Unlocked — Testers Wanted** (inline passphrase + BT coex fix) | **Full AX HE-SU AWDL Unlocked — Testers Wanted** (all 11 AX CAM/BA/RX/TX gates open; auto-scales to `7,800 B` 5-subframe A-MSDU & `256`-MPDU bursts on `448 KB` SRAM) |
 | **RTL8851BE** | `10ec:b851` | Wi-Fi 6 (802.11ax, 1×1, 80 MHz) | **Needs Testing** (driver & FW bundled) | **Hardware Limitation** (no dual hardware channel context, `chanctx=0`) |
 | **RTL8852AE** | `10ec:8852`, `10ec:a85a` | Wi-Fi 6 (802.11ax, 2×2, 80 MHz) | **Needs Testing** (driver & FW bundled) | **Hardware Limitation** (firmware lacks dual channel context / beacon filtering, `chanctx=1`) |
-| **RTL8922AE** | `10ec:8922`, `10ec:892b` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Needs Testing** (driver & FW bundled) | **Needs Hardware Testing** (Wi-Fi 7 `BE` gen; pending real-hardware bringup & verification) |
-| **RTL8922DE** | `10ec:892d`, `10ec:882d`, `10ec:895d` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Needs Testing** (driver & FW bundled) | **Needs Hardware Testing** (Wi-Fi 7 `BE` gen; pending real-hardware bringup & verification) |
+| **RTL8922DE** | `10ec:892d`, `10ec:882d`, `10ec:895d` | Wi-Fi 7 (802.11be, 2×2, 160 MHz) | **Needs Testing** (driver & FW bundled) | **Not Yet Unlocked** (Wi-Fi 7 `BE` gen, `chanctx=2`; pending `BE`-gen bringup & real-hardware verification) |
+
+*Note: macOS's `IO80211FamilyLegacy` stack exposes up to `802.11ax` (Wi-Fi 6) PHY; on Wi-Fi 6E / Wi-Fi 7 cards (`RTL8852CE`, `RTL8922AE`, `RTL8922DE`), 6 GHz channels are listen-only. System Information may display `AirDrop: Supported` on `RTL8922AE`/`RTL8922DE`, while the native AWDL CAM/H2C gates currently target `RTL8852BE`, `RTL8852BTE`, and `RTL8852CE` only.*
 
 > **Calling RTL8852CE & RTL8852BTE community testers:** Both cards now share RTLAirLink's complete 802.11ax HE-SU AirDrop, S3 Sleep/Wake, 802.11k/v/r roaming, Instant Hotspot, and BT 5.0 Continuity engine. If you own an `RTL8852CE` or `RTL8852BTE` (or `RTL8851BE`/`8852AE`/`8922AE`/`8922DE`), please open an issue with your `sudo rtlairlinkctl status`, `sudo rtlairlinkctl log`, and AirDrop speed test results!
 
