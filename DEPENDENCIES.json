@@ -56,7 +56,7 @@
       "04f2": ["b49f"],
       "0930": ["021d"],
       "0b05": ["17dc", "185c", "18ef", "190e"],
-      "0bda": ["2852", "385a", "4852", "4853", "8520", "8771", "887b", "8922", "b009", "b00c", "b850", "b85b", "c123", "c822", "c852"],
+      "0bda": ["2852", "385a", "4852", "4853", "8520", "8771", "887b", "8922", "b009", "b00c", "b850", "b85b", "b86a", "c123", "c822", "c852"],
       "0cb5": ["c547"],
       "0cb8": ["c549", "c558", "c559"],
       "1358": ["c123"],
@@ -91,7 +91,14 @@
         "size": 617803,
         "bundle_identifier": "org.thegwchr.RealtekBluetoothFirmware",
         "bundle_version": "1.0.2",
-        "executable_sha256": "9599f9a77fd64e8f1a5511228275fe17c44eba9cbf0f55c82c3ddc7cc7b27987"
+        "executable_sha256": "9599f9a77fd64e8f1a5511228275fe17c44eba9cbf0f55c82c3ddc7cc7b27987",
+        "extra_personalities": [
+          {
+            "vid": "0bda",
+            "pid": "b86a",
+            "note": "RTL8852BE-VT (uses embedded rtl8852btu_fw.bin: lmp_subver=0x8852, hci_rev=0x0087, hci_ver=0x0c)"
+          }
+        ]
       }
     ]
   },

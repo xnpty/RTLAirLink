@@ -84,7 +84,7 @@ Additional OpenCore settings configured automatically:
 
 On a combo card, Wi-Fi uses PCIe and Bluetooth uses USB. Check **System Information → USB** for the Realtek controller and confirm its internal USB port is mapped. A working PCIe interface alone cannot confirm that the Bluetooth device is present. Record the USB vendor ID and product ID, since modules sold with the same Wi-Fi chip can have different Bluetooth controllers.
 
-Use the `--with-bluetooth` option above for the bundled Bluetooth components. After boot, check **System Information → Bluetooth** for a controller and test pairing. For [issue #5](https://github.com/xnpty/RTLAirLink/issues/5), include the USB IDs, macOS build, and whether the controller appears in each view. Omit hardware addresses and serial numbers.
+Use the `--with-bluetooth` option above for the bundled Bluetooth components. Starting with the issue #6 update, `--with-bluetooth` also matches `0BDA:B86A` (RTL8852BE-VT) by injecting its `IOKitPersonalities` entry into `RealtekBluetoothFirmware.kext/Contents/Info.plist` (reusing the firmware's embedded `rtl8852btu_fw.bin` without modifying the kext binary). After boot, check **System Information → Bluetooth** for a controller and test pairing. For [issue #5](https://github.com/xnpty/RTLAirLink/issues/5), include the USB IDs, macOS build, and whether the controller appears in each view. Omit hardware addresses and serial numbers.
 
 ## iPhone Mirroring RTG Daemon (`rtlairlink-rtgd`)
 
