@@ -61,9 +61,11 @@ static constexpr uint32_t kBitRpaRecordHook      = 1u << 10;
 static constexpr uint32_t kBitRpaFalAddHook      = 1u << 11;
 static constexpr uint32_t kBitRpaFalRemHook      = 1u << 12;
 static constexpr uint32_t kBitRpaFalClearHook    = 1u << 13;
+static constexpr uint32_t kBitHciTimeoutRecover  = 1u << 14;
 static constexpr uint32_t kCoreRulesMask         = 0x01ffu;
 static constexpr uint32_t kRpaBridgeRulesMask    = 0x3e00u;
-static constexpr uint32_t kAllRulesMask          = 0x3fffu;
+static constexpr uint32_t kRecoveryRulesMask     = 0x4000u;
+static constexpr uint32_t kAllRulesMask          = 0x7fffu;
 
 // 1. initCoreStack -> Chipset::supportsBTSpecAdvertisingSets() (*0x9c0(%rcx))
 //    Replace `callq *0x9c0(%rcx)` with `movl $1, %eax; nop`.
@@ -677,7 +679,73 @@ static constexpr uint8_t kRpaFalClrReplMask[22] = {
     0x00,0x00,0x00,0x00,0x00
 };
 
-static constexpr Rule kRules[13] = {
+// 15. HCI expected event timeout (STATUS 621 / 0x26d) -> trigger stall recovery on
+//     the first timeout instead of requiring > 1 consecutive timeout.
+//     In stock bluetoothd (0x1001842ce on 25G241), gConsecutiveTimeouts (init 0)
+//     increments on each ~10 s OI_HCI_EXPECTED_EVENT_TIMEOUT (0x26d), resets to 0
+//     on ANY intervening expected event, and is checked against gMaxTimeouts
+//     (init 1) via `cmpb %al, %r15b; jbe simulated`. When a Realtek BT 5.x
+//     controller (e.g. RTL8852BE 0BDA:4853) soft-resets or drops an in-flight
+//     0x2036/0x2039 Command Complete (0x0E) and immediately answers subsequent
+//     commands in 1-2 ms (with LE_Set_Event_Mask reset and Classic ACL handles
+//     dropped without 0x05), gConsecutiveTimeouts stays <= 1 and bluetoothd logs
+//     "Bluetooth error - simulated" without recovering, staying silently wedged
+//     until a duplicate-handle crash (reason=649) or manual restart.
+//     Replace `jbe` (0x76) with `jb` (0x72) so `count == 1` dispatches Apple's
+//     existing HCI stall handler (which checks the controller is powered on
+//     before aborting with reason=621 so launchd respawns bluetoothd cleanly).
+//     Masks rel8/rel32/disp32 to remain valid across minor Tahoe builds and
+//     fails closed on opcode/register changes. Disabled by -rtlaibt5off.
+static constexpr uint8_t kHciTimeoutRecFind[39] = {
+    0x41,0x81,0xfe,0x6d,0x02,0x00,0x00,
+    0x75,0x00,
+    0xe8,0x00,0x00,0x00,0x00,
+    0x41,0x89,0xc7,
+    0xe8,0x00,0x00,0x00,0x00,
+    0x41,0x38,0xc7,
+    0x76,0x00,
+    0x48,0x8b,0x05,0x00,0x00,0x00,0x00,
+    0x48,0x85,0xc0,
+    0x0f,0x84
+};
+static constexpr uint8_t kHciTimeoutRecFindMask[39] = {
+    0xff,0xff,0xff,0xff,0xff,0xff,0xff,
+    0xff,0x00,
+    0xff,0x00,0x00,0x00,0x00,
+    0xff,0xff,0xff,
+    0xff,0x00,0x00,0x00,0x00,
+    0xff,0xff,0xff,
+    0xff,0x00,
+    0xff,0xff,0xff,0x00,0x00,0x00,0x00,
+    0xff,0xff,0xff,
+    0xff,0xff
+};
+static constexpr uint8_t kHciTimeoutRecRepl[39] = {
+    0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+    0x00,0x00,
+    0x00,0x00,0x00,0x00,0x00,
+    0x00,0x00,0x00,
+    0x00,0x00,0x00,0x00,0x00,
+    0x00,0x00,0x00,
+    0x72,0x00,
+    0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+    0x00,0x00,0x00,
+    0x00,0x00
+};
+static constexpr uint8_t kHciTimeoutRecReplMask[39] = {
+    0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+    0x00,0x00,
+    0x00,0x00,0x00,0x00,0x00,
+    0x00,0x00,0x00,
+    0x00,0x00,0x00,0x00,0x00,
+    0x00,0x00,0x00,
+    0xff,0x00,
+    0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+    0x00,0x00,0x00,
+    0x00,0x00
+};
+
+static constexpr Rule kRules[14] = {
     {kBitSpecAdvSets,        sizeof(kSpecAdvFind),       kSpecAdvFind,       kSpecAdvFindMask,       kSpecAdvRepl,       kSpecAdvReplMask},
     {kBitExtScans,           sizeof(kExtScanFind),       kExtScanFind,       kExtScanFindMask,       kExtScanRepl,       kExtScanReplMask},
     {kBitMultiAdvDefault,    sizeof(kMultiAdvDefFind),   kMultiAdvDefFind,   kMultiAdvDefFindMask,   kMultiAdvDefRepl,   kMultiAdvDefReplMask},
@@ -691,6 +759,7 @@ static constexpr Rule kRules[13] = {
     {kBitRpaFalAddHook,      sizeof(kRpaFalAddFind),     kRpaFalAddFind,     kRpaFalAddFindMask,     kRpaFalAddRepl,     kRpaFalAddReplMask},
     {kBitRpaFalRemHook,      sizeof(kRpaFalRemFind),     kRpaFalRemFind,     kRpaFalRemFindMask,     kRpaFalRemRepl,     kRpaFalRemReplMask},
     {kBitRpaFalClearHook,    sizeof(kRpaFalClrFind),     kRpaFalClrFind,     kRpaFalClrFindMask,     kRpaFalClrRepl,     kRpaFalClrReplMask},
+    {kBitHciTimeoutRecover,  sizeof(kHciTimeoutRecFind), kHciTimeoutRecFind, kHciTimeoutRecFindMask, kHciTimeoutRecRepl, kHciTimeoutRecReplMask},
 };
 
 inline bool isBluetoothdPath(const char *path)

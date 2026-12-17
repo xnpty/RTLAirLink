@@ -183,6 +183,49 @@ static void testSingleRulesAndMasks()
     assert(memcmp(page + 0x20d, alwaysWant, sizeof(alwaysWant)) == 0);
     assert(page[0x20c] == 0xcc && page[0x20d + sizeof(alwaysWant)] == 0xcc);
     assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == 0);
+
+    // HciTimeoutRecover rule (Rule 15): jbe (0x76) -> jb (0x72), preserving rel8/rel32/disp32.
+    memset(page, 0xcc, sizeof(page));
+    uint8_t tmoOrig[39] = {
+        0x41,0x81,0xfe,0x6d,0x02,0x00,0x00,
+        0x75,0x3a,
+        0xe8,0x59,0x2a,0x00,0x00,
+        0x41,0x89,0xc7,
+        0xe8,0x5e,0x2a,0x00,0x00,
+        0x41,0x38,0xc7,
+        0x76,0x2f,
+        0x48,0x8b,0x05,0x98,0x3c,0x9a,0x00,
+        0x48,0x85,0xc0,
+        0x0f,0x84
+    };
+    uint8_t tmoWant[39];
+    memcpy(tmoWant, tmoOrig, sizeof(tmoOrig));
+    tmoWant[25] = 0x72;
+    memcpy(page + 0x2ce, tmoOrig, sizeof(tmoOrig));
+    assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == OwlyBT5Patch::kBitHciTimeoutRecover);
+    assert(memcmp(page + 0x2ce, tmoWant, sizeof(tmoWant)) == 0);
+    assert(page[0x2cd] == 0xcc && page[0x2ce + sizeof(tmoWant)] == 0xcc);
+    assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == 0);
+
+    // Shifted minor build displacements still match and are preserved.
+    memset(page, 0xcc, sizeof(page));
+    tmoOrig[8] = 0x44;
+    tmoOrig[10] = 0x11; tmoOrig[11] = 0x22;
+    tmoOrig[18] = 0x33; tmoOrig[19] = 0x44;
+    tmoOrig[26] = 0x31;
+    tmoOrig[30] = 0xaa; tmoOrig[31] = 0xbb;
+    memcpy(tmoWant, tmoOrig, sizeof(tmoOrig));
+    tmoWant[25] = 0x72;
+    memcpy(page + 0x2ce, tmoOrig, sizeof(tmoOrig));
+    assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == OwlyBT5Patch::kBitHciTimeoutRecover);
+    assert(memcmp(page + 0x2ce, tmoWant, sizeof(tmoWant)) == 0);
+
+    // Negative check: mutating an unmasked status constant or opcode fails closed.
+    memset(page, 0xcc, sizeof(page));
+    tmoOrig[3] = 0x6e;
+    memcpy(page + 0x2ce, tmoOrig, sizeof(tmoOrig));
+    assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == 0);
+    assert(memcmp(page + 0x2ce, tmoOrig, sizeof(tmoOrig)) == 0);
 }
 
 static void testSharedPageAndBoundaries()
@@ -214,7 +257,7 @@ static void testSharedPageAndBoundaries()
     assert(page[endOff - 1] == 0xaa);
     assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == 0);
 
-    // Combined bitmask covers all 14 rules (13 pattern rules + 1 zero-cave rule).
+    // Combined bitmask covers all 15 rules (14 pattern rules + 1 zero-cave rule).
     uint32_t all = OwlyBT5Patch::kRpaBridgeCave.bit;
     for (const auto &r : OwlyBT5Patch::kRules) all |= r.bit;
     assert(all == OwlyBT5Patch::kAllRulesMask);
@@ -274,8 +317,8 @@ static void testRpaBridgePageRules()
     assert(memcmp(page + 0x51c, wantCallC, sizeof(wantCallC)) == 0);
     assert(memcmp(page + 0x899, wantCallD, sizeof(wantCallD)) == 0);
     assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == 0);
-    assert((OwlyBT5Patch::kCoreRulesMask | OwlyBT5Patch::kRpaBridgeRulesMask) ==
-           OwlyBT5Patch::kAllRulesMask);
+    assert((OwlyBT5Patch::kCoreRulesMask | OwlyBT5Patch::kRpaBridgeRulesMask |
+            OwlyBT5Patch::kRecoveryRulesMask) == OwlyBT5Patch::kAllRulesMask);
 }
 
 #if defined(__x86_64__) && defined(__APPLE__)
