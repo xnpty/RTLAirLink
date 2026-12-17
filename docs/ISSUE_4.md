@@ -1,5 +1,7 @@
 # Compressed file reads on Intel macOS Tahoe
 
+> **Resolution (`cb83468`):** The shared-page APFS hash mismatch (`EBADMSG` / `SIGBUS` crash loop) is fixed by removing the `_cs_validate_page` hook entirely and patching `/usr/sbin/bluetoothd` and `/usr/libexec/wifip2pd` only in per-process private Copy-On-Write (`VM_PROT_COPY`) shadow pages during exec (`KAUTH_FILEOP_EXEC` + `_task_set_main_thread_qos`, `W^X` preserved). `OwlyEB1FileBlocksV1` stays all zeros and `rtlairlink-rtgd` automatically skips block locking whenever `OwlyEB1UserCowPatchedPages` is published. Verified over 3+ days of normal use, sleep/wake, and `bluetoothd` restarts on both `25G241` and `25G429` with zero APFS hash mismatches or `SIGBUS` loops. The separate Bluetooth controller freeze / `STATUS 621` / `STATUS 709` / `reason=649` behavior reported later in `#4` is independent of APFS page validation. The sections below preserve the earlier diagnostic notes.
+
 ## Evidence from [issue #4](https://github.com/xnpty/RTLAirLink/issues/4)
 
 The reporter ran v1.0.0 on build `25G241`. At 20:20:18 +0800 on December 11, APFS rejected a 16 KiB block of `bluetoothd` starting at file offset `0xaa4000`. The requested 4 KiB page started at `0xaa7000`. A later relaunch failed after 33.5 ms with SIGBUS and page-in error 94. Accounting for the Intel slice and the file offset of `__DATA_CONST` puts that fault at `0xaa72e0` in the same page.

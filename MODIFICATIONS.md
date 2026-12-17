@@ -1,8 +1,10 @@
 # RTLAirLink modifications
 
-## Unreleased test build for issue #4
+## Unreleased (issues #4 and #6)
 
-- Keep the original macOS validation result and require a valid, untainted executable page before the existing bridge rules run. Record affected file blocks in a bounded journal and publish it from the existing service timer.
+- **Private-COW userspace patching (`cb83468`, Issue #4):** Removed the `_cs_validate_page` hook from `RTLAirBridge.kext` so shared APFS SSV UBC pages for `/usr/sbin/bluetoothd` and `/usr/libexec/wifip2pd` are never modified in place. Matching 4 KiB pages are now copied and patched strictly into per-process `VM_PROT_COPY` shadow pages (`W^X` preserved), and `rtlairlink-rtgd` automatically skips file-block monitoring when `OwlyEB1UserCowPatchedPages` is present.
+- **Realtek `0BDA:B86A` (RTL8852BE-VT) Bluetooth USB ID (Issue #6):** Added `0bda:b86a` to `DEPENDENCIES.json` (`bluetooth.usb_devices` and `extra_personalities`) and injected `RealtekBluetoothFirmware_0bda_b86a` (`idVendor=3034`, `idProduct=47210`) into `RealtekBluetoothFirmware.kext/Contents/Info.plist` during `build.py` packaging and `tools/install_efi.py` installation (reusing the already-embedded `rtl8852btu_fw.bin` with the upstream executable untouched). Added `tests/check_bluetooth_ids.py` and rejected reusing unpatched stock `RealtekBluetoothFirmware.kext` bundles.
+- *(Earlier #4 diagnostic trial, retained for compatibility with v1.1.0 bridges):* Keep the original macOS validation result and require a valid, untainted executable page before the existing bridge rules run. Record affected file blocks in a bounded journal and publish it from the existing service timer.
 - Monitor those blocks from the existing `rtlairlink-rtgd` service. Skip incomplete groups, distinguish locked pages from recently referenced pages, and log the first partial block when the state changes. The fallback is best effort and cannot guarantee residency under memory pressure.
 - Verify file-backed locks in the service, bound retries on transient errors, and resample cold groups just before reading. Report coverage for the known layout and distinguish a separate snapshot from a service lock result. Exercise the policy in native and sanitizer builds.
 - Add `--check-blocks`, tests for the journal and residency policy, and updated AWDL test fixtures. See [the test notes](docs/ISSUE_4.md) for limitations.
