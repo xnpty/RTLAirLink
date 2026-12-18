@@ -37,6 +37,7 @@
 #include <sys/sysctl.h>
 #include <time.h>
 #include <unistd.h>
+#include "rtgd_blocks.h"
 
 #define SIOCSA80211 0x802869c8UL
 #define APPLE80211_IOC_AWDL_PEER_TRAFFIC_REGISTRATION 164
@@ -466,6 +467,8 @@ static void rtg_step(struct rtg_controller *ctl, const struct detected_session *
 
 #ifndef RTGD_UNIT_TEST
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--check-blocks") == 0)
+        return rtgd_blocks_check();
     if (argc >= 2 && strcmp(argv[1], "--status") == 0) {
         struct detected_session sess;
         struct front_state front;
@@ -483,6 +486,10 @@ int main(int argc, char **argv) {
                sess.peer_mac[3], sess.peer_mac[4], sess.peer_mac[5]);
         return 0;
     }
+    if (argc != 1) {
+        fprintf(stderr, "usage: rtlairlink-rtgd [--status | --check-blocks]\n");
+        return 2;
+    }
 
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);
@@ -499,6 +506,7 @@ int main(int argc, char **argv) {
         detect_mirroring_session(&sess);
         read_front_state(&front);
         rtg_step(&ctl, &sess, &front, mono_ms(), call_rtg_ioctl);
+        rtgd_blocks_tick(mono_ms(), log_msg);
         usleep((sess.app_running || ctl.active) ? 500000u : 1000000u);
     }
 
@@ -508,6 +516,7 @@ int main(int argc, char **argv) {
                 ctl.active_mac[0], ctl.active_mac[1], ctl.active_mac[2],
                 ctl.active_mac[3], ctl.active_mac[4], ctl.active_mac[5], rc);
     }
+    rtgd_blocks_stop();
     log_msg("stopped");
     return 0;
 }

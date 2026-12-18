@@ -183,6 +183,86 @@ static void testSingleRulesAndMasks()
     assert(memcmp(page + 0x20d, alwaysWant, sizeof(alwaysWant)) == 0);
     assert(page[0x20c] == 0xcc && page[0x20d + sizeof(alwaysWant)] == 0xcc);
     assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == 0);
+
+    // HciTimeoutRecover rule (Rule 15): jbe (0x76) -> jb (0x72), preserving rel8/rel32/disp32.
+    memset(page, 0xcc, sizeof(page));
+    uint8_t tmoOrig[39] = {
+        0x41,0x81,0xfe,0x6d,0x02,0x00,0x00,
+        0x75,0x3a,
+        0xe8,0x59,0x2a,0x00,0x00,
+        0x41,0x89,0xc7,
+        0xe8,0x5e,0x2a,0x00,0x00,
+        0x41,0x38,0xc7,
+        0x76,0x2f,
+        0x48,0x8b,0x05,0x98,0x3c,0x9a,0x00,
+        0x48,0x85,0xc0,
+        0x0f,0x84
+    };
+    uint8_t tmoWant[39];
+    memcpy(tmoWant, tmoOrig, sizeof(tmoOrig));
+    tmoWant[25] = 0x72;
+    memcpy(page + 0x2ce, tmoOrig, sizeof(tmoOrig));
+    assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == OwlyBT5Patch::kBitHciTimeoutRecover);
+    assert(memcmp(page + 0x2ce, tmoWant, sizeof(tmoWant)) == 0);
+    assert(page[0x2cd] == 0xcc && page[0x2ce + sizeof(tmoWant)] == 0xcc);
+    assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == 0);
+
+    // Shifted minor build displacements still match and are preserved.
+    memset(page, 0xcc, sizeof(page));
+    tmoOrig[8] = 0x44;
+    tmoOrig[10] = 0x11; tmoOrig[11] = 0x22;
+    tmoOrig[18] = 0x33; tmoOrig[19] = 0x44;
+    tmoOrig[26] = 0x31;
+    tmoOrig[30] = 0xaa; tmoOrig[31] = 0xbb;
+    memcpy(tmoWant, tmoOrig, sizeof(tmoOrig));
+    tmoWant[25] = 0x72;
+    memcpy(page + 0x2ce, tmoOrig, sizeof(tmoOrig));
+    assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == OwlyBT5Patch::kBitHciTimeoutRecover);
+    assert(memcmp(page + 0x2ce, tmoWant, sizeof(tmoWant)) == 0);
+
+    // Negative check: mutating an unmasked status constant or opcode fails closed.
+    memset(page, 0xcc, sizeof(page));
+    tmoOrig[3] = 0x6e;
+    memcpy(page + 0x2ce, tmoOrig, sizeof(tmoOrig));
+    assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == 0);
+    assert(memcmp(page + 0x2ce, tmoOrig, sizeof(tmoOrig)) == 0);
+
+    // EventMaskPage2Opt rule (Rule 16): exact 25G241 bytes match once, preserve
+    // masked disp32/rel32 fields, are idempotent, and fail closed on opcode drift.
+    static constexpr uint8_t kEvtMaskP2Orig[219] = {
+        0x48,0x8d,0x05,0x4d,0x14,0x9e,0x00,0x80,0x78,0x08,0x0c,0x0f,0x82,0xbe,0x00,0x00,
+        0x00,0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0xbf,0x85,0x00,0x00,0x00,0xe8,0x20,0x1b,
+        0x05,0x00,0x0f,0xb7,0x40,0x04,0x3d,0xff,0x3f,0x00,0x00,0x77,0x30,0x89,0xc1,0xc1,
+        0xe9,0x08,0x48,0x8d,0x15,0x43,0x15,0x9e,0x00,0x0f,0xb6,0x0c,0x11,0x85,0xc1,0x74,
+        0x1c,0x80,0x0d,0x55,0x6f,0x9b,0x00,0x02,0x48,0x8d,0x05,0xad,0xa5,0x9a,0x00,0xb1,
+        0x59,0x88,0x88,0x94,0x01,0x00,0x00,0x88,0x88,0x6c,0x11,0x00,0x00,0x48,0x8d,0x35,
+        0xc1,0x19,0x00,0x00,0x48,0x8d,0x15,0x2f,0x6f,0x9b,0x00,0xbf,0x7e,0x00,0x00,0x00,
+        0x31,0xc0,0xe8,0x1d,0x21,0x00,0x00,0x85,0xc0,0x74,0x4f,0x89,0xc3,0xbf,0x02,0x00,
+        0x00,0x00,0xbe,0x2e,0x00,0x00,0x00,0xe8,0x2b,0x71,0xf7,0xff,0x84,0xc0,0x74,0x2c,
+        0x48,0x8d,0x3d,0x81,0x28,0x7b,0x00,0x31,0xc0,0xe8,0x4c,0xea,0x0d,0x00,0xbf,0x2e,
+        0x00,0x00,0x00,0xe8,0xe5,0x48,0xf5,0xff,0x49,0x89,0xc6,0x48,0x89,0xc7,0xbe,0x10,
+        0x00,0x00,0x00,0xe8,0x98,0xe0,0x70,0x00,0x84,0xc0,0x75,0x1f,0x48,0x8b,0x3d,0xa9,
+        0x6e,0x9b,0x00,0x89,0xde,0xe8,0x0d,0xe3,0x0d,0x00,0x5b,0x41,0x5e,0x5d,0xc3,0x48,
+        0x8b,0x3d,0x96,0x6e,0x9b,0x00,0xe9,0x66,0xe2,0x0d,0x00
+    };
+    memset(page, 0xcc, sizeof(page));
+    memcpy(page + 0xc34, kEvtMaskP2Orig, sizeof(kEvtMaskP2Orig));
+    assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == OwlyBT5Patch::kBitEventMaskPage2Opt);
+    // Unpatched RIP-relative displacement of gSupportedCommands and cmd_id 0x7e stay intact.
+    assert(page[0xc34 + 0x35] == 0x43 && page[0xc34 + 0x36] == 0x15 &&
+           page[0xc34 + 0x37] == 0x9e && page[0xc34 + 0x38] == 0x00);
+    assert(page[0xc34 + 0x6c] == 0x7e);
+    assert(page[0xc33] == 0xcc && page[0xc34 + sizeof(kEvtMaskP2Orig)] == 0xcc);
+    assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == 0);
+
+    // Mutating cmd_id (0x7e), HCI version (0x0c), or EncChange v2 event (0x59) fails closed.
+    static constexpr size_t kBadOffs[4] = {0x0a, 0x19, 0x50, 0x6c};
+    for (size_t badOff : kBadOffs) {
+        memset(page, 0xcc, sizeof(page));
+        memcpy(page + 0xc34, kEvtMaskP2Orig, sizeof(kEvtMaskP2Orig));
+        page[0xc34 + badOff] ^= 0x01;
+        assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == 0);
+    }
 }
 
 static void testSharedPageAndBoundaries()
@@ -214,7 +294,7 @@ static void testSharedPageAndBoundaries()
     assert(page[endOff - 1] == 0xaa);
     assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == 0);
 
-    // Combined bitmask covers all 14 rules (13 pattern rules + 1 zero-cave rule).
+    // Combined bitmask covers all 16 rules (15 pattern rules + 1 zero-cave rule).
     uint32_t all = OwlyBT5Patch::kRpaBridgeCave.bit;
     for (const auto &r : OwlyBT5Patch::kRules) all |= r.bit;
     assert(all == OwlyBT5Patch::kAllRulesMask);
@@ -274,7 +354,8 @@ static void testRpaBridgePageRules()
     assert(memcmp(page + 0x51c, wantCallC, sizeof(wantCallC)) == 0);
     assert(memcmp(page + 0x899, wantCallD, sizeof(wantCallD)) == 0);
     assert(OwlyBT5Patch::applyPagePatches(page, sizeof(page)) == 0);
-    assert((OwlyBT5Patch::kCoreRulesMask | OwlyBT5Patch::kRpaBridgeRulesMask) ==
+    assert((OwlyBT5Patch::kCoreRulesMask | OwlyBT5Patch::kRpaBridgeRulesMask |
+            OwlyBT5Patch::kRecoveryRulesMask | OwlyBT5Patch::kCompatRulesMask) ==
            OwlyBT5Patch::kAllRulesMask);
 }
 
@@ -458,6 +539,194 @@ static void testRpaBridgeStubExecution()
 
     assert(munmap(base, kMapSize) == 0);
 }
+
+struct MockCmdDesc {
+    uint16_t flags;
+    uint16_t opcode;
+    uint16_t supCmd;
+    uint8_t pad[18];
+};
+static_assert(sizeof(MockCmdDesc) == 24, "cmd desc size mismatch");
+
+static struct {
+    MockCmdDesc desc85;
+    uint32_t lastDescId;
+    int sendCalls;
+    uint32_t lastSendId;
+    void *lastSendCb;
+    void *lastSendArg;
+    int sendReturn;
+    int failCalls;
+    void *lastFailChain;
+    uint32_t lastFailStatus;
+    int advanceCalls;
+    void *lastAdvanceChain;
+} gMockP2;
+
+static MockCmdDesc *mockGetCmdDesc(uint32_t cid)
+{
+    gMockP2.lastDescId = cid;
+    return &gMockP2.desc85;
+}
+
+static int mockSendCmd(uint32_t cid, void *cb, void *arg)
+{
+    gMockP2.sendCalls++;
+    gMockP2.lastSendId = cid;
+    gMockP2.lastSendCb = cb;
+    gMockP2.lastSendArg = arg;
+    return gMockP2.sendReturn;
+}
+
+static void mockFailChain(void *chain, uint32_t status)
+{
+    gMockP2.failCalls++;
+    gMockP2.lastFailChain = chain;
+    gMockP2.lastFailStatus = status;
+}
+
+static void mockAdvanceChain(void *chain)
+{
+    gMockP2.advanceCalls++;
+    gMockP2.lastAdvanceChain = chain;
+}
+
+static void writeRel32(uint8_t *base, size_t dispOff, size_t nextOff, size_t targetOff)
+{
+    const int32_t rel = static_cast<int32_t>(static_cast<int64_t>(targetOff) - static_cast<int64_t>(nextOff));
+    memcpy(base + dispOff, &rel, sizeof(rel));
+}
+
+static void writeJmpTrampoline(uint8_t *dst, uintptr_t target)
+{
+    // movabsq $target, %r10; jmpq *%r10
+    dst[0] = 0x49;
+    dst[1] = 0xba;
+    memcpy(dst + 2, &target, sizeof(target));
+    dst[10] = 0x41;
+    dst[11] = 0xff;
+    dst[12] = 0xe2;
+}
+
+static void testEventMaskPage2Execution()
+{
+    constexpr size_t kMapSize = 2 * kPageSize;
+    uint8_t *base = static_cast<uint8_t *>(
+        mmap(nullptr, kMapSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0));
+    assert(base != MAP_FAILED);
+    memset(base, 0xcc, kPageSize);
+    memset(base + kPageSize, 0x00, kPageSize);
+
+    constexpr size_t kFnOff   = 0x200;
+    constexpr size_t kCbOff   = 0x400;
+    constexpr size_t kTrDesc  = 0x500;
+    constexpr size_t kTrSend  = 0x520;
+    constexpr size_t kTrFail  = 0x540;
+    constexpr size_t kTrAdv   = 0x560;
+
+    constexpr size_t kHciState = kPageSize + 0x000;
+    constexpr size_t kSupCmds  = kPageSize + 0x080;
+    constexpr size_t kMaskP2   = kPageSize + 0x100;
+    constexpr size_t kCmdTable = kPageSize + 0x200;
+    constexpr size_t kChainPtr = kPageSize + 0x300;
+    constexpr uint32_t kEvtOffA = 0x14;
+    constexpr uint32_t kEvtOffB = 0x44;
+
+    // Seed exact masked template and wire every RIP-relative slot to our sandbox pages.
+    memcpy(base + kFnOff, OwlyBT5Patch::kEvtMaskP2Find, sizeof(OwlyBT5Patch::kEvtMaskP2Find));
+    writeRel32(base, kFnOff + 0x03, kFnOff + 0x07, kHciState);
+    writeRel32(base, kFnOff + 0x1e, kFnOff + 0x22, kTrDesc);
+    writeRel32(base, kFnOff + 0x35, kFnOff + 0x39, kSupCmds);
+    writeRel32(base, kFnOff + 0x43, kFnOff + 0x48, kMaskP2 + 3);
+    writeRel32(base, kFnOff + 0x4b, kFnOff + 0x4f, kCmdTable);
+    memcpy(base + kFnOff + 0x53, &kEvtOffA, sizeof(kEvtOffA));
+    memcpy(base + kFnOff + 0x59, &kEvtOffB, sizeof(kEvtOffB));
+    writeRel32(base, kFnOff + 0x60, kFnOff + 0x64, kCbOff);
+    writeRel32(base, kFnOff + 0x67, kFnOff + 0x6b, kMaskP2);
+    writeRel32(base, kFnOff + 0x73, kFnOff + 0x77, kTrSend);
+    writeRel32(base, kFnOff + 0xbf, kFnOff + 0xc3, kChainPtr);
+    writeRel32(base, kFnOff + 0xc6, kFnOff + 0xca, kTrFail);
+    writeRel32(base, kFnOff + 0xd2, kFnOff + 0xd6, kChainPtr);
+    writeRel32(base, kFnOff + 0xd7, kFnOff + 0xdb, kTrAdv);
+
+    writeJmpTrampoline(base + kTrDesc, reinterpret_cast<uintptr_t>(&mockGetCmdDesc));
+    writeJmpTrampoline(base + kTrSend, reinterpret_cast<uintptr_t>(&mockSendCmd));
+    writeJmpTrampoline(base + kTrFail, reinterpret_cast<uintptr_t>(&mockFailChain));
+    writeJmpTrampoline(base + kTrAdv,  reinterpret_cast<uintptr_t>(&mockAdvanceChain));
+
+    assert(OwlyBT5Patch::applyPagePatches(base, kPageSize) == OwlyBT5Patch::kBitEventMaskPage2Opt);
+    assert(OwlyBT5Patch::applyPagePatches(base, kPageSize) == 0);
+    assert(mprotect(base, kPageSize, PROT_READ | PROT_EXEC) == 0);
+
+    auto fn = reinterpret_cast<void (*)()>(base + kFnOff);
+    uint8_t *hciState = base + kHciState;
+    uint8_t *supCmds = base + kSupCmds;
+    uint8_t *maskP2 = base + kMaskP2;
+    uint8_t *cmdTable = base + kCmdTable;
+    void *const fakeChain = reinterpret_cast<void *>(0x12345678ULL);
+    memcpy(base + kChainPtr, &fakeChain, sizeof(fakeChain));
+
+    auto reset = [&](uint8_t hciVer, bool supP2, bool supMinKey, uint16_t desc85Sup, int sendRc) {
+        memset(&gMockP2, 0, sizeof(gMockP2));
+        gMockP2.desc85.supCmd = desc85Sup;
+        gMockP2.sendReturn = sendRc;
+        memset(hciState, 0, 0x80);
+        hciState[0x08] = hciVer;
+        memset(supCmds, 0, 0x40);
+        if (supP2) supCmds[0x16] |= 0x04;
+        if (supMinKey) supCmds[0x2d] |= 0x80;
+        memset(maskP2, 0, 8);
+        cmdTable[kEvtOffA] = 0x08;
+        cmdTable[kEvtOffB] = 0x08;
+    };
+
+    // 1. BT 5.2 (hci_ver < 0x0c): stock skip straight to AdvanceCmdChain.
+    reset(0x0b, false, true, 0x2d80, 0);
+    fn();
+    assert(gMockP2.advanceCalls == 1 && gMockP2.lastAdvanceChain == fakeChain);
+    assert(gMockP2.sendCalls == 0 && gMockP2.failCalls == 0);
+    assert(maskP2[3] == 0x00 && cmdTable[kEvtOffA] == 0x08 && cmdTable[kEvtOffB] == 0x08);
+
+    // 2. BT 5.3 without 0x0C63 even when 0x0C84 IS set: skip cleanly and keep EncChange v1 (0x08).
+    reset(0x0c, false, true, 0x2d80, 0);
+    fn();
+    assert(gMockP2.advanceCalls == 1 && gMockP2.lastAdvanceChain == fakeChain);
+    assert(gMockP2.sendCalls == 0 && gMockP2.failCalls == 0);
+    assert(maskP2[3] == 0x00 && cmdTable[kEvtOffA] == 0x08 && cmdTable[kEvtOffB] == 0x08);
+
+    // 3. BT 5.3 without 0x0C63 or 0x0C84: skip cleanly.
+    reset(0x0c, false, false, 0x2d80, 0);
+    fn();
+    assert(gMockP2.advanceCalls == 1 && gMockP2.sendCalls == 0 && gMockP2.failCalls == 0);
+
+    // 4. BT 5.3 with 0x0C63 only (no 0x0C84): send 0x7e without setting EncChange v2.
+    reset(0x0c, true, false, 0x2d80, 0);
+    fn();
+    assert(gMockP2.sendCalls == 1 && gMockP2.lastSendId == 0x7e);
+    assert(gMockP2.lastSendCb == base + kCbOff && gMockP2.lastSendArg == maskP2);
+    assert(gMockP2.advanceCalls == 0 && gMockP2.failCalls == 0);
+    assert(maskP2[3] == 0x00 && cmdTable[kEvtOffA] == 0x08 && cmdTable[kEvtOffB] == 0x08);
+
+    // 5. BT 5.3 with both 0x0C63 and 0x0C84: enable EncChange v2 (0x59) and send 0x7e.
+    reset(0x0c, true, true, 0x2d80, 0);
+    fn();
+    assert(gMockP2.sendCalls == 1 && gMockP2.lastSendId == 0x7e);
+    assert(gMockP2.advanceCalls == 0 && gMockP2.failCalls == 0);
+    assert(maskP2[3] == 0x02 && cmdTable[kEvtOffA] == 0x59 && cmdTable[kEvtOffB] == 0x59);
+
+    // 6. Fallback path (desc85.supCmd > 0x3fff) returning 0x274 skips; other error fails closed.
+    reset(0x0c, false, false, 0xffff, 0x274);
+    fn();
+    assert(gMockP2.sendCalls == 1 && gMockP2.advanceCalls == 1 && gMockP2.failCalls == 0);
+    assert(maskP2[3] == 0x00 && cmdTable[kEvtOffA] == 0x08 && cmdTable[kEvtOffB] == 0x08);
+
+    reset(0x0c, true, false, 0x2d80, 0x268);
+    fn();
+    assert(gMockP2.sendCalls == 1 && gMockP2.advanceCalls == 0 && gMockP2.failCalls == 1);
+    assert(gMockP2.lastFailChain == fakeChain && gMockP2.lastFailStatus == 0x268);
+
+    assert(munmap(base, kMapSize) == 0);
+}
 #endif
 
 int main()
@@ -469,7 +738,8 @@ int main()
     testRpaBridgePageRules();
 #if defined(__x86_64__) && defined(__APPLE__)
     testRpaBridgeStubExecution();
+    testEventMaskPage2Execution();
 #endif
-    printf("PASS OwlyBT5Patch: path guard, masked replacement, shared 4KB page, boundaries, idempotency, RPA bridge execution\n");
+    printf("PASS OwlyBT5Patch: path guard, masked replacement, shared 4KB page, boundaries, idempotency, RPA bridge & EventMaskPage2 execution\n");
     return 0;
 }

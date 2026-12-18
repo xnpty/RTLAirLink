@@ -21,8 +21,8 @@ from check_p2p_abi import run as check_p2p_abi
 from download_dependencies import LOCK, fetch, sha, unpack_bundle
 from install_efi import (BRIDGE, DRIVER, FAMILY, FRONT, RELEASE_IDS, VERSION,
                          bundle_id, bundle_info, copy_clean_bundle, digest_tree,
-                         executable_path, package_kext, read_plist, require,
-                         validate_package)
+                         executable_path, package_kext, patch_realtek_bluetooth_plist,
+                         read_plist, require, validate_package)
 
 DRIVER_SOURCE = ROOT / 'Source-Build'
 BRIDGE_SOURCE = ROOT / 'Bridge-Source'
@@ -68,7 +68,7 @@ def check_bridge(out):
     run([sys.executable, 'tools/audit_lifecycle.py'], out / 'bridge-lifecycle.log', BRIDGE_SOURCE)
     run(['make', 'hosttest-sanitize', 'bootstrap-hosttest', 'target-hosttest',
          'entitlement-hosttest', 'native-adapter-hosttest', 'bt5-patch-hosttest',
-         'p2p-dns-patch-hosttest'],
+         'p2p-dns-patch-hosttest', 'user-cow-patch-hosttest'],
         out / 'bridge-host.log', BRIDGE_SOURCE)
 
 
@@ -109,6 +109,7 @@ def stage_bundled_dependencies(package, args, out):
             for plugin in (dest / 'Contents/PlugIns').glob('*.kext'):
                 if bundle_id(plugin) == 'com.apple.driver.AirPort.BrcmNIC' or plugin.name == 'AirPortBrcmNIC.kext':
                     shutil.rmtree(plugin)
+        patch_realtek_bluetooth_plist(dest, entry)
         bundled_hashes[name] = digest_tree(dest)
 
     for entry in LOCK['dependencies']:
@@ -249,6 +250,7 @@ def main():
     out = Path(tempfile.mkdtemp(prefix=datetime.datetime.now().strftime('%Y%m%d-%H%M%S-'), dir=folder))
     check_bridge(out)
     run([sys.executable, 'tests/check_raw_tx.py', '--out', str(out / 'raw-tx')], out / 'raw-tx.log')
+    run([sys.executable, 'tests/check_bluetooth_ids.py'], out / 'bluetooth-ids.log')
     if args.checks_only:
         run(['make', 'hosttest'], out / 'driver-host.log', DRIVER_SOURCE)
     else:

@@ -69,9 +69,10 @@ inline bool isWifip2pdPath(const char *path)
     return true;
 }
 
-inline uint32_t applyPagePatches(uint8_t *page, size_t pageSize)
+inline uint32_t applyPagePatches(uint8_t *page, size_t pageSize, uint32_t skipMask)
 {
     if (!page || pageSize < sizeof(kSkipRemoveAAAAFind)) return 0;
+    if (kBitSkipRemoveAAAA & skipMask) return 0;
     const size_t limit = pageSize - sizeof(kSkipRemoveAAAAFind);
     const uint8_t firstByte = kSkipRemoveAAAAFind[0];
     for (size_t off = 0; off <= limit; off++) {
@@ -90,6 +91,11 @@ inline uint32_t applyPagePatches(uint8_t *page, size_t pageSize)
         return kBitSkipRemoveAAAA;
     }
     return 0;
+}
+
+inline uint32_t applyPagePatches(uint8_t *page, size_t pageSize)
+{
+    return applyPagePatches(page, pageSize, 0);
 }
 
 } // namespace OwlyP2PDNSPatch

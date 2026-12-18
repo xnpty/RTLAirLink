@@ -56,3 +56,9 @@ p2p-dns-patch-hosttest:
 	$(HOST_CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc tests/test_p2p_dns_patch.cpp -o build/test-p2p-dns-patch
 	ASAN_OPTIONS=detect_leaks=0 ./build/test-p2p-dns-patch
 
+.PHONY: user-cow-patch-hosttest
+user-cow-patch-hosttest:
+	mkdir -p build
+	$(HOST_CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc tests/test_user_cow_patch.cpp -o build/test-user-cow-patch
+	ASAN_OPTIONS=detect_leaks=0 ./build/test-user-cow-patch
+

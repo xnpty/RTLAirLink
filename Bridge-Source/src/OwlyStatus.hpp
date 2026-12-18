@@ -10,6 +10,7 @@ namespace OwlyStatus {
 void text(const char *key, const char *value);
 void number(const char *key, uint64_t value);
 void flag(const char *key, bool value);
+void fileBlock(uint32_t file, uint64_t pageOffset);
 /* Only the IOKit service start/timer/stop path may publish the journal. */
 void flush(IORegistryEntry *target);
 }

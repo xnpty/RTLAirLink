@@ -149,6 +149,63 @@ def validate_dependency(path, entry):
             f"Unexpected dependency executable in {path.name}")
 
 
+def extra_personality_key(spec):
+    return f"RealtekBluetoothFirmware_{spec['vid'].lower()}_{spec['pid'].lower()}"
+
+
+def extra_personality_dict(entry, spec):
+    return {
+        'CFBundleIdentifier': entry['bundle_identifier'],
+        'IOClass': 'RealtekBluetoothFirmware',
+        'IOMatchCategory': 'RealtekBluetoothFirmware',
+        'IOProbeScore': 4000,
+        'IOProviderClass': 'IOUSBHostDevice',
+        'idProduct': int(spec['pid'], 16),
+        'idVendor': int(spec['vid'], 16),
+    }
+
+
+def has_required_personalities(bundle, entry):
+    extras = entry.get('extra_personalities')
+    if not extras:
+        return True
+    info = bundle_info(bundle)
+    personalities = info.get('IOKitPersonalities')
+    if not isinstance(personalities, dict):
+        return False
+    for spec in extras:
+        expected = extra_personality_dict(entry, spec)
+        actual = personalities.get(extra_personality_key(spec))
+        if (not isinstance(actual, dict)
+                or actual.get('CFBundleIdentifier') != expected['CFBundleIdentifier']
+                or actual.get('idVendor') != expected['idVendor']
+                or actual.get('idProduct') != expected['idProduct']):
+            return False
+    return True
+
+
+def patch_realtek_bluetooth_plist(bundle, entry):
+    """Inject declared USB IOKitPersonalities into an unsigned RealtekBluetoothFirmware.kext."""
+    extras = entry.get('extra_personalities')
+    if not extras:
+        return False
+    plist_path = bundle / 'Contents/Info.plist'
+    info = read_plist(plist_path)
+    personalities = info.setdefault('IOKitPersonalities', {})
+    require(isinstance(personalities, dict), f'Invalid IOKitPersonalities in {bundle.name}')
+    changed = False
+    for spec in extras:
+        key = extra_personality_key(spec)
+        expected = extra_personality_dict(entry, spec)
+        if personalities.get(key) != expected:
+            personalities[key] = expected
+            changed = True
+    if changed:
+        with plist_path.open('wb') as stream:
+            plistlib.dump(info, stream, fmt=plistlib.FMT_XML, sort_keys=True)
+    return changed
+
+
 def version_tuple(value):
     parts = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', value) if isinstance(value, str) else None
     return tuple(map(int, parts.groups())) if parts else ()
@@ -162,8 +219,11 @@ def dependency_matches(bundle, entry):
             executable = executable_path(bundle, info)
             return (info['CFBundleIdentifier'] == entry['bundle_identifier']
                     and version_tuple(info.get('CFBundleVersion')) >= version_tuple(minimum)
-                    and 'x86_64' in subprocess.check_output(['/usr/bin/file', '-b', str(executable)], text=True))
+                    and 'x86_64' in subprocess.check_output(['/usr/bin/file', '-b', str(executable)], text=True)
+                    and has_required_personalities(bundle, entry))
         validate_dependency(bundle, entry)
+        if not has_required_personalities(bundle, entry):
+            return False
     except (RuntimeError, OSError, KeyError, ValueError, plistlib.InvalidFileException,
             subprocess.CalledProcessError):
         return False
@@ -223,6 +283,7 @@ def prepare(package, manifest, existing, cache, folder, custom_validator,
             for plugin in (path / 'Contents/PlugIns').glob('*.kext'):
                 if bundle_id(plugin) == 'com.apple.driver.AirPort.BrcmNIC' or plugin.name == 'AirPortBrcmNIC.kext':
                     shutil.rmtree(plugin)
+        patch_realtek_bluetooth_plist(path, entry)
     if custom_validator is not None:
         require(custom_validator.is_file() and os.access(custom_validator, os.X_OK), 'ocvalidate is not executable')
         return custom_validator, reused

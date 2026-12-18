@@ -80,6 +80,12 @@ Additional OpenCore settings configured automatically:
 - **Bridge pairing diagnostics (`ioreg`):** `RTLAirBridge.kext` publishes `OwlyEB1FrontendUUIDExpected`, `OwlyEB1FrontendUUIDActual`, `OwlyEB1FrontendUUIDMatch`, and `OwlyEB1FrontendABIFallback`. Always update `RTLAirLink.kext` and `RTLAirBridge.kext` together from the same release bundle.
 - **OpenCore MOD compatibility:** Automatically preserves `ACPI/Quirks/EnableForAll`, `Booter/Quirks/EnableForAll`, and `Misc/Boot/SkipCustomEntryCheck` when validating with stock `ocvalidate`.
 
+## Bluetooth on RTL8852BE
+
+On a combo card, Wi-Fi uses PCIe and Bluetooth uses USB. Check **System Information → USB** for the Realtek controller and confirm its internal USB port is mapped. A working PCIe interface alone cannot confirm that the Bluetooth device is present. Record the USB vendor ID and product ID, since modules sold with the same Wi-Fi chip can have different Bluetooth controllers.
+
+Use the `--with-bluetooth` option above for the bundled Bluetooth components. Starting with the issue #6 update, `--with-bluetooth` also matches `0BDA:B86A` (RTL8852BE-VT) by injecting its `IOKitPersonalities` entry into `RealtekBluetoothFirmware.kext/Contents/Info.plist` (reusing the firmware's embedded `rtl8852btu_fw.bin` without modifying the kext binary). After boot, check **System Information → Bluetooth** for a controller and test pairing. For [issue #5](https://github.com/xnpty/RTLAirLink/issues/5), include the USB IDs, macOS build, and whether the controller appears in each view. Omit hardware addresses and serial numbers.
+
 ## iPhone Mirroring RTG Daemon (`rtlairlink-rtgd`)
 
 > **Note:** On Intel Hackintosh systems, unlocking macOS's iPhone Mirroring UI itself uses an optional community tool such as **[Mirra](https://github.com/eiyuumiru/Mirra)** (credits to **eiyuumiru** and **Dino-VN**). RTLAirLink's standalone AWDL RTG transport + `rtlairlink-rtgd` handles the wireless side so video streaming stays locked at 60 fps.
@@ -93,6 +99,12 @@ sudo bash tools/install-rtgd.sh              # Install / reinstall daemon + rtla
 bash tools/install-rtgd.sh --status          # Check status
 sudo bash tools/install-rtgd.sh --uninstall  # Remove daemon
 ~~~
+
+### Local test build for [issue #4](https://github.com/xnpty/RTLAirLink/issues/4)
+
+The test build also uses the existing daemon to monitor compressed file blocks associated with the active Bluetooth and peer-to-peer rules. This change requires the updated `rtlairlink-rtgd` binary. The published v1.1.0 package predates it. No extra LaunchDaemon or boot argument is required.
+
+Run `/usr/local/libexec/rtlairlink-rtgd --check-blocks` for a read-only snapshot. Check the running service's log for actual lock results. [The investigation notes](https://github.com/xnpty/RTLAirLink/issues/4) describe the reported failure. For test details and log collection, see `docs/ISSUE_4.md` in the source tree.
 
 ## Recover the EFI
 

@@ -8,7 +8,7 @@
 #include <errno.h>
 typedef uint8_t u8;
 #define ETH_ALEN 6
-#define RTL8852B 1
+enum { RTL8852A, RTL8852B, RTL8852BT, RTL8852C };
 #define NL80211_IFTYPE_STATION 2
 #define RTW89_NET_TYPE_NO_LINK 0
 #define RTW89_ROLE_INFO_CHANGE 3
@@ -64,7 +64,13 @@ int main(void) {
   reset();if(i==0)vif.cfg.assoc=true;if(i==1)dev.scanning=true;if(i==2)vif.p2p=true;if(i==3)link.net_type=2;if(i==4)vif.type=3;
   assert(rtw89_compat_awdl_self_addr(&vif,awdl,false)==-EBUSY && !writes);
  }
- reset();chip.chip_id=2;assert(rtw89_compat_awdl_self_addr(&vif,awdl,false)==-EOPNOTSUPP && !writes);
+ const unsigned supported[]={RTL8852B,RTL8852BT,RTL8852C};
+ for(unsigned i=0;i<sizeof(supported)/sizeof(supported[0]);i++) {
+  reset();chip.chip_id=supported[i];
+  assert(rtw89_compat_awdl_self_addr(&vif,awdl,false)==1 && writes==1);
+  assert(!memcmp(sent[0],awdl,6));
+ }
+ reset();chip.chip_id=RTL8852A;assert(rtw89_compat_awdl_self_addr(&vif,awdl,false)==-EOPNOTSUPP && !writes);
  reset();assert(rtw89_compat_awdl_self_addr(&vif,(u8[6]){1},false)==-EINVAL && !writes);
  assert(rtw89_compat_awdl_self_addr(&vif,(u8[6]){0},false)==-EINVAL && !writes);
  assert(rtw89_compat_awdl_self_addr(NULL,awdl,false)==-EINVAL);
