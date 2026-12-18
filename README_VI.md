@@ -39,11 +39,11 @@ Video quay trực tiếp 30 giây không cắt ghép trên **macOS Tahoe 26.7.1 
 | **S3 Sleep & Wake (Ngủ / Thức)** | **Hoạt động ổn định hoàn chỉnh** | Chuẩn `KEV_DL_LINK_ON`, nối lại nhanh `150 ms` & phục hồi Continuity sau `~2 s` |
 | **iPhone Mirroring** | **Mượt 60 fps** | Auto-RTG tự khóa đủ `16/16` slot AWDL (`0xffff`) qua `rtlairlink-rtgd` |
 
-## Trọn bộ tính năng Apple trên RTLAirLink v1.1.0
+## Trọn bộ tính năng Apple trên RTLAirLink v1.1.1
 
 - **Driver Wi-Fi native độc lập 100% & Hỗ trợ đầy đủ Wi-Fi doanh nghiệp (Enterprise):** Hoạt động tự nhiên trên giao diện `en1` + `awdl0` của macOS — đầy đủ Cài đặt Hệ thống, menu Wi-Fi Trung tâm điều khiển, Dịch vụ Định vị, **Open / WPA2-Personal / WPA3-Personal (SAE + PMF)**, **hỗ trợ đầy đủ Wi-Fi doanh nghiệp (802.1X / WPA2-Enterprise / SHA-256 802.1X qua `eapolclient` gốc của macOS: PEAP, EAP-TLS, EAP-TTLS, eduroam, RADIUS công ty/trường học)**, 802.11ax/ac/n, tuân thủ quy định tần số 5 GHz theo quốc gia (`TR`, `IL`, `JP`, ETSI/CEPT, FCC/APAC) và nhận diện mã vùng 802.11d tức thì ngay khi khởi động.
 - **AirDrop 802.11ax HE-SU & Kỷ luật khe truyền 0-DELBA:** Khởi động trực tiếp vào 5 GHz 80 MHz 2×2 HE-SU (`MCS 0–11`, lên tới `1,200.9 Mbps` PHY) với `AC_BE` 4 ms TXOP burst (`HE EDCA`), gom gói vi giây HTTP/3 QUIC `180 µs` (`2.997 / 3.000` A-MSDU), chặn phát tràn sang dot-slot (`.`) loại bỏ hoàn toàn `DELBA` và QUIC blackhole trên router chia lịch, đường nhận AWDL RX zero-allocation, `GET 570` HE capability + RX BlockAck `128 MPDU` (`EID 159`) an toàn cho SRAM, và tự động fallback **HE (Wi-Fi 6) → VHT80 (Wi-Fi 5)** độc lập theo từng thiết bị Apple đời cũ.
-- **Bộ máy Continuity tích hợp sẵn (`RTLAirBridge.kext`):** Tích hợp sẵn **bộ vá chuẩn Bluetooth 5.0 14 quy tắc cho `bluetoothd`** (HCI mở rộng chuẩn BT 5.0 + ánh xạ RPA vào Filter Accept List cho chip BT 5.0 bên thứ ba không có Broadcom VSC, giúp NearbyInfo, Instant Hotspot, Handoff, Universal Clipboard, Continuity Camera và Sidecar hoạt động trơn tru) cùng **bộ bảo vệ bản ghi AAAA D2D trong `wifip2pd`** (chống treo AirDrop v2 khi gửi nhiều lượt liên tiếp).
+- **Bộ máy Continuity tích hợp sẵn (`RTLAirBridge.kext`):** Tích hợp sẵn **bộ vá chuẩn Bluetooth 5.0 16 quy tắc cho `bluetoothd`** (vá riêng trong trang nhớ private COW của từng tiến trình; HCI mở rộng chuẩn BT 5.0 + ánh xạ RPA vào Filter Accept List cho chip BT 5.0 bên thứ ba không có Broadcom VSC, giúp NearbyInfo, Instant Hotspot, Handoff, Universal Clipboard, Continuity Camera và Sidecar hoạt động trơn tru) cùng **bộ bảo vệ bản ghi AAAA D2D trong `wifip2pd`** (chống treo AirDrop v2 khi gửi nhiều lượt liên tiếp).
 - **Instant Hotspot 5 GHz WPA3 cực ổn định:** Tự nhận diện Apple Personal Hotspot (`bi=100/300`, Apple vendor IE / BSSID cục bộ), xóa sạch BSS color 0 ở phần cứng PHY và bắt tay 802.11ac WPA3-SAE + PMF thành công ngay lần đầu — kể cả khi không mở trang `Cài đặt → Điểm truy cập cá nhân` trên iPhone.
 - **S3 Sleep & Wake hoạt động trọn vẹn + Tiết kiệm pin khi rảnh:** Sắp xếp chuẩn trình tự `IO80211Interface::setLinkState()` (`KEV_DL_LINK_ON`) khi thức dậy từ S3, dọn trạng thái scan cũ, quét kênh gần nhất trước (`150 ms`), hỗ trợ `APPLE80211_IOC_POWERSAVE` LPS khi rảnh đơn VIF (tắt bằng `-rtw89nops`), tự động phục hồi Wi-Fi, AirDrop và Continuity mượt mà sau mỗi lần ngủ máy.
 - **Mesh Roaming (`802.11k` / `802.11v` / `802.11r`) & Multichannel AWDL hiệu năng cao:** Hỗ trợ đầy đủ Over-the-Air `FT-PSK` / `FT-SAE` giữ `en1` luôn UP khi chuyển điểm phát sóng (tự nhường lúc đang AirDrop, EWMA RSSI thực từ beacon, lọc nhiễu thay đổi độ rộng kênh 3 beacon liên tiếp, giữ chặn quét nền `15 s` khi đang truyền file, tắt bằng `-rtw89noroam`), kết hợp lịch multichannel AWDL 2 cụm `14/16` slot (`0x7F7F`, `87.5%` airtime) và Bluetooth coex FDD xuyên băng tần.
@@ -51,23 +51,23 @@ Video quay trực tiếp 30 giây không cắt ghép trên **macOS Tahoe 26.7.1 
 
 ---
 
-## Cài đặt v1.1.0 (Tất-cả-trong-một)
+## Cài đặt v1.1.1 (Tất-cả-trong-một)
 
 ### Cài nhanh bằng 1 lệnh Terminal (khuyên dùng)
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-rtlairlink.sh | bash
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.1/install-rtlairlink.sh | bash
 ~~~
 
 Cài kèm luôn bộ kext Bluetooth Realtek USB đã đóng gói sẵn (`BlueToolFixup.kext` + `RealtekBluetoothFirmware.kext` + `-btlfxallowanyaddr` + khóa NVRAM Bluetooth):
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-rtlairlink.sh | bash -s -- --with-bluetooth
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.1/install-rtlairlink.sh | bash -s -- --with-bluetooth
 ~~~
 
 ### Cài offline / bằng file ZIP
 
-1. Tải và giải nén [RTLAirLink-v1.1.0-x86_64.zip](https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/RTLAirLink-v1.1.0-x86_64.zip).
+1. Tải và giải nén [RTLAirLink-v1.1.1-x86_64.zip](https://github.com/xnpty/RTLAirLink/releases/download/v1.1.1/RTLAirLink-v1.1.1-x86_64.zip).
 2. Mở `Install-RTLAirLink.command`, kiểm tra đúng phân vùng EFI trong bản xem trước rồi gõ `y` để sao lưu và cài.
 3. Khởi động lại macOS.
 
@@ -108,7 +108,7 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-
 
 - **Chạy thử xem trước (không ghi EFI):**
   ~~~bash
-  curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-rtlairlink.sh | bash -s -- --efi /Volumes/EFI --dry-run
+  curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.1/install-rtlairlink.sh | bash -s -- --efi /Volumes/EFI --dry-run
   ~~~
 - **Kiểm tra kext đã nạp sau khi khởi động lại:**
   ~~~bash
@@ -116,7 +116,7 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-
   ~~~
 - **Công cụ dòng lệnh (`rtlairlinkctl`):** `sudo rtlairlinkctl status` · `sudo rtlairlinkctl log` · `awdl-he on|off` · `awdl-coalesce off|0..500` · `awdl-amsdu auto|3|4|5` · `awdl-txop on|off` · `/usr/local/libexec/rtlairlink-rtgd --status`.
 - **Các boot-arg tùy chọn & tinh chỉnh:** `-rtw89nowpa3` · `-rtw89noroam` · `-rtw89nops` · `-rtw89btstrict` · `-owlymc8` / `owlymcslots=2..14` · `-owlynomc` · `-rtlaibt5off` · `-rtlaip2pdnsoff`.
-- **Lưu ý quan trọng — không nạp kèm `BroadTek.kext`:** `RTLAirBridge.kext` đã tích hợp sẵn bộ vá `OwlyBT5Patch` + `OwlyP2PDNSPatch` (`OwlyEB1BT5PatchMask = 0x3fff` trên `25G241`; bộ lõi Quy tắc 1–9 `0x1ff` đã xác nhận chạy ổn trên `25G342`, kể cả BT onboard AzureWave `13d3:3571`). Nạp đồng thời `BroadTek.kext` và `RTLAirBridge.kext` sẽ xung đột trên `/usr/sbin/bluetoothd` — bộ cài sẽ tự động gỡ `org.franciumos.BroadTek`.
+- **Lưu ý quan trọng — không nạp kèm `BroadTek.kext`:** `RTLAirBridge.kext` đã tích hợp sẵn bộ vá `OwlyBT5Patch` + `OwlyP2PDNSPatch` (`OwlyEB1BT5PatchMask = 0xffff` trên `25G241`; bộ lõi Quy tắc 1–9 `0x1ff` đã xác nhận chạy ổn trên `25G342`, kể cả BT onboard AzureWave `13d3:3571`). Nạp đồng thời `BroadTek.kext` và `RTLAirBridge.kext` sẽ xung đột trên `/usr/sbin/bluetoothd` — bộ cài sẽ tự động gỡ `org.franciumos.BroadTek`.
 - **Khôi phục EFI:** Bản sao lưu đầy đủ luôn nằm tại `~/Downloads/RTLAirLink-Backups/`. [Hướng dẫn khôi phục](docs/INSTALL.md#recover-the-efi) · [Báo lỗi trên GitHub](https://github.com/xnpty/RTLAirLink/issues/new)
 
 ## Build từ mã nguồn

@@ -39,11 +39,11 @@ Measured on real hardware (**Realtek RTL8852BE ↔ iPhone 13**, macOS Tahoe 26.7
 | **S3 Sleep & Wake** | **Full S3 Sleep / Wake working** | Clean `KEV_DL_LINK_ON` + fast `150 ms` reconnect + Continuity recovery in `~2 s` |
 | **iPhone Mirroring** | **Smooth 60 fps** | Auto-RTG locks `16/16` AWDL slots (`0xffff`) via `rtlairlink-rtgd` |
 
-## Complete Apple Wireless & Continuity Feature Set (v1.1.0)
+## Complete Apple Wireless & Continuity Feature Set (v1.1.1)
 
 - **100% Standalone Native Wi-Fi & Full Enterprise Wi-Fi Support:** Replaces third-party workarounds with native macOS `en1` + `awdl0` interfaces — System Settings, Control Center Wi-Fi menu, Location Services, **Open / WPA2-Personal / WPA3-Personal (SAE + PMF)**, **full Enterprise Wi-Fi (802.1X / WPA2-Enterprise / SHA-256 802.1X via macOS native `eapolclient`: PEAP, EAP-TLS, EAP-TTLS, eduroam, corporate RADIUS)**, 802.11ax/ac/n, strict regional 5 GHz regulatory compliance (`TR`, `IL`, `JP`, ETSI/CEPT, FCC/APAC), and instant boot-time 802.11d country adoption.
 - **Native 802.11ax HE-SU AirDrop & Zero-DELBA Slot Discipline:** Boots directly into 5 GHz 80 MHz 2×2 HE-SU (`MCS 0–11`, up to `1,200.9 Mbps` PHY) with automatic `AC_BE` 4 ms TXOP burst (`HE EDCA`), HTTP/3 QUIC `180 µs` micro-coalescing (`2.997 / 3.000` A-MSDU packing), strict dot-slot (`.`) TX gating (eliminating peer `DELBA` and QUIC blackholes on partial-slot routers), zero-allocation AWDL RX fast path, `GET 570` HE capability + hardware-safe 128-MPDU RX BlockAck (`EID 159`), and automatic per-peer **HE (Wi-Fi 6) → VHT80 (Wi-Fi 5)** fallback for older Apple devices.
-- **Built-In Continuity Engine (`RTLAirBridge.kext`):** Ships our integrated standard **Bluetooth 5.0 14-rule `bluetoothd` HCI & host-RPA Filter Accept List bridge** (unlocking reliable NearbyInfo, Instant Hotspot, Handoff, Universal Clipboard, Continuity Camera, and Sidecar on third-party BT 5.0 dongles/combo cards without Broadcom VSCs) plus our **`wifip2pd` D2D AAAA guard** (preventing back-to-back AirDrop v2 stalls when transient `_companion-link` tears down).
+- **Built-In Continuity Engine (`RTLAirBridge.kext`):** Ships our integrated standard **Bluetooth 5.0 16-rule `bluetoothd` HCI & host-RPA Filter Accept List bridge** (patched strictly inside per-process private COW pages; unlocking reliable NearbyInfo, Instant Hotspot, Handoff, Universal Clipboard, Continuity Camera, and Sidecar on third-party BT 5.0 dongles/combo cards without Broadcom VSCs) plus our **`wifip2pd` D2D AAAA guard** (preventing back-to-back AirDrop v2 stalls when transient `_companion-link` tears down).
 - **Reliable 5 GHz WPA3 Instant Hotspot:** Detects Apple Personal Hotspot APs (`bi=100/300`, Apple vendor IE / locally administered BSSID), clears BSS color 0 cleanly in PHY hardware, and negotiates a reliable 802.11ac WPA3-SAE + PMF handshake on the first try — even when the iPhone is locked or not open on `Settings → Personal Hotspot`.
 - **Verified S3 Sleep & Wake + Idle Power Save:** Properly sequences `IO80211Interface::setLinkState()` (`KEV_DL_LINK_ON`) across wake, resets stale pre-sleep scan state, probes the last associated channel first (`150 ms` rejoin), wires `APPLE80211_IOC_POWERSAVE` for idle single-VIF LPS (`-rtw89nops` opt-out), and restores Wi-Fi, AirDrop, and Continuity cleanly after every S3 cycle.
 - **Mesh Roaming (`802.11k` / `802.11v` / `802.11r`) & High-Throughput Multichannel AWDL:** Full Over-the-Air `FT-PSK` / `FT-SAE` roaming keeping `en1` UP across AP handoffs (with AWDL transfer gating, live beacon RSSI EWMA, 3-beacon channel-width debounce, `15 s` AirDrop scan holdoff, and `-rtw89noroam` opt-out), paired with a 14-slot two-burst multichannel AWDL schedule (`0x7F7F`, `87.5%` airtime) and FDD cross-band Bluetooth coexistence.
@@ -51,23 +51,23 @@ Measured on real hardware (**Realtek RTL8852BE ↔ iPhone 13**, macOS Tahoe 26.7
 
 ---
 
-## Install v1.1.0 (All-in-One)
+## Install v1.1.1 (All-in-One)
 
 ### One-command Terminal install (recommended)
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-rtlairlink.sh | bash
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.1/install-rtlairlink.sh | bash
 ~~~
 
 Include bundled Realtek USB Bluetooth kexts (`BlueToolFixup.kext` + `RealtekBluetoothFirmware.kext` + `-btlfxallowanyaddr` + Bluetooth NVRAM keys):
 
 ~~~bash
-curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-rtlairlink.sh | bash -s -- --with-bluetooth
+curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.1/install-rtlairlink.sh | bash -s -- --with-bluetooth
 ~~~
 
 ### Offline / GUI install
 
-1. Download and extract [RTLAirLink-v1.1.0-x86_64.zip](https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/RTLAirLink-v1.1.0-x86_64.zip).
+1. Download and extract [RTLAirLink-v1.1.1-x86_64.zip](https://github.com/xnpty/RTLAirLink/releases/download/v1.1.1/RTLAirLink-v1.1.1-x86_64.zip).
 2. Open `Install-RTLAirLink.command`, verify the target EFI and preview, then enter `y` to back up and install.
 3. Restart macOS.
 
@@ -108,7 +108,7 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-
 
 - **Dry-run preview (no EFI writes):**
   ~~~bash
-  curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-rtlairlink.sh | bash -s -- --efi /Volumes/EFI --dry-run
+  curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.1/install-rtlairlink.sh | bash -s -- --efi /Volumes/EFI --dry-run
   ~~~
 - **Check loaded kexts after reboot:**
   ~~~bash
@@ -116,7 +116,7 @@ curl -fsSL https://github.com/xnpty/RTLAirLink/releases/download/v1.1.0/install-
   ~~~
 - **Runtime diagnostics & tuning (`rtlairlinkctl`):** `sudo rtlairlinkctl status` · `sudo rtlairlinkctl log` · `awdl-he on|off` · `awdl-coalesce off|0..500` · `awdl-amsdu auto|3|4|5` · `awdl-txop on|off` · `/usr/local/libexec/rtlairlink-rtgd --status`.
 - **Optional runtime & opt-out boot-args:** `-rtw89nowpa3` · `-rtw89noroam` · `-rtw89nops` · `-rtw89btstrict` · `-owlymc8` / `owlymcslots=2..14` · `-owlynomc` · `-rtlaibt5off` · `-rtlaip2pdnsoff`.
-- **Important — do not load `BroadTek.kext`:** `RTLAirBridge.kext` includes the built-in `OwlyBT5Patch` + `OwlyP2PDNSPatch` engine (`OwlyEB1BT5PatchMask = 0x3fff` on `25G241`; core Rules 1–9 `0x1ff` confirmed working on `25G342`, including onboard AzureWave `13d3:3571`). Loading `BroadTek.kext` alongside `RTLAirBridge.kext` causes conflicting `/usr/sbin/bluetoothd` patches — the installer removes `org.franciumos.BroadTek` automatically.
+- **Important — do not load `BroadTek.kext`:** `RTLAirBridge.kext` includes the built-in `OwlyBT5Patch` + `OwlyP2PDNSPatch` engine (`OwlyEB1BT5PatchMask = 0xffff` on `25G241`; core Rules 1–9 `0x1ff` confirmed working on `25G342`, including onboard AzureWave `13d3:3571`). Loading `BroadTek.kext` alongside `RTLAirBridge.kext` causes conflicting `/usr/sbin/bluetoothd` patches — the installer removes `org.franciumos.BroadTek` automatically.
 - **Recovery:** Every install saves a verified backup under `~/Downloads/RTLAirLink-Backups/`. [Recovery guide](docs/INSTALL.md#recover-the-efi) · [Open an issue](https://github.com/xnpty/RTLAirLink/issues/new)
 
 ## Build from Source

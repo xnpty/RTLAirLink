@@ -1,8 +1,21 @@
-# RTLAirLink v1.1.0
+# RTLAirLink v1.1.1
 
 **Standalone native Wi-Fi (`rtw89`) & complete Apple Continuity driver suite for Realtek PCIe Wi-Fi on macOS Tahoe (`x86_64`).**
 
 Research, architecture, and implementation by Anh Tài (`xnpty`) in RTLAirLink / Owly — an all-in-one, self-contained macOS Wi-Fi & Continuity driver suite with no separate Wi-Fi driver required. [Credits and open-source provenance](../CREDITS.md)
+
+## What's New in v1.1.1 (2026-12-18)
+
+- **Private-COW userspace patching — fixes APFS `SIGBUS` crash loop ([#4](https://github.com/xnpty/RTLAirLink/issues/4), `cb83468`):**
+  - Removed the `_cs_validate_page` hook from `RTLAirBridge.kext` so shared APFS SSV UBC pages for `/usr/sbin/bluetoothd` and `/usr/libexec/wifip2pd` are never modified in place. Matching 4 KiB pages are now patched strictly inside per-process private Copy-On-Write (`VM_PROT_COPY`) shadow pages during exec (`W^X` preserved: `R|W|COPY` → write → `R|X`).
+  - Verified over 3+ days on both `25G241` and `25G429` with zero `EBADMSG` / `SIGBUS` crash loops. `OwlyEB1FileBlocksV1` stays all zeros and `rtlairlink-rtgd` automatically skips compressed block locking when `OwlyEB1UserCowPatchedPages` is present.
+- **Single-timeout HCI stall recovery mitigation (`OwlyBT5Patch` Rule 15, [#4](https://github.com/xnpty/RTLAirLink/issues/4), `f71854f`):**
+  - Added `kBitHciTimeoutRecover` (`0x4000`) changing `jbe` (`0x76`) → `jb` (`0x72`) on `bluetoothd`'s `STATUS 621` (`OI_HCI_EXPECTED_EVENT_TIMEOUT`) check so a single ~10 s timeout dispatches Apple's existing powered-on HCI stall recovery handler instead of leaving `bluetoothd` silently wedged when subsequent commands succeed. Recovery mitigation only (does not alter controller firmware); disabled by `-rtlaibt5off`.
+- **Realtek `0BDA:B86A` (RTL8852BE-VT) Bluetooth support ([#6](https://github.com/xnpty/RTLAirLink/issues/6), `1eee37e` + `2d1f3f1`):**
+  - Added `0bda:b86a` to `DEPENDENCIES.json` and deterministic `Contents/Info.plist` personality injection (`RealtekBluetoothFirmware_0bda_b86a`) during `build.py` packaging and `install_efi.py` installation (reusing the already-embedded `rtl8852btu_fw.bin` with the upstream kext binary untouched). `--with-bluetooth` replaces unpatched stock `RealtekBluetoothFirmware.kext` 1.0.2 bundles instead of reusing them.
+  - Added **`OwlyBT5Patch` Rule 16** (`kBitEventMaskPage2Opt = 0x8000`, `kAllRulesMask = 0xffff`): skips `HCI_Set_Event_Mask_Page_2` (`0x0C63`) cleanly when `Read_Local_Supported_Commands` omits octet 22, bit 2 (`0x1604`) — before enabling `Encryption_Change_v2` (`0x59`) on `0x0413`/`0x2019` — preventing synchronous `0x274` (`628`, `OI_HCI_COMMAND_UNSUPPORTED`) init aborts that latched `bluetoothExternalDongleFailed = %01`. Controllers advertising `0x0C63` remain untouched; all other errors fail closed. Disabled by `-rtlaibt5off`.
+- **Docs & RTL8922AE community verification ([#7](https://github.com/xnpty/RTLAirLink/issues/7), `89d5aeb`):**
+  - Marked RTL8922AE (`10ec:8922`) Wi-Fi/BT as community verified (802.11ax up to 1,200 Mbps MCS 11 on 5 GHz 80 MHz, 2+ days BT; 6 GHz listen-only; BE-gen AWDL not yet unlocked).
 
 ## What's New in v1.1.0
 
@@ -72,6 +85,7 @@ Research, architecture, and implementation by Anh Tài (`xnpty`) in RTLAirLink /
 
 - **RTL8852BE** (`10ec:b852`, `10ec:b85b`): **Tested & Verified** end-to-end on macOS Tahoe 26.7.1 (`25G241`) — Wi-Fi 6, HE-SU AirDrop, 5 GHz WPA3 Instant Hotspot, S3 Sleep/Wake, and Apple Continuity.
 - **RTL8852BTE** (`10ec:b520`) & **RTL8852CE** (`10ec:c852`): **Full Wi-Fi + Native AX HE-SU AWDL Unlocked — Testers Wanted** (please test and share `sudo rtlairlinkctl status` / `log` and AirDrop results via GitHub Issues!).
-- **RTL8851BE** (`10ec:b851`), **RTL8852AE** (`10ec:8852`, `10ec:a85a`), **RTL8922AE** (`10ec:8922`, `10ec:892b`), **RTL8922DE** (`10ec:892d`, `10ec:882d`, `10ec:895d`): **Driver & firmware bundled — untested on real hardware**.
+- **RTL8922AE** (`10ec:8922`, `10ec:892b`): **Community Verified** (`802.11ax` up to `1,200 Mbps` MCS 11 on 5 GHz 80 MHz; BT stable 2+ days on `v1.1.0`; 6 GHz listen-only; BE-gen AWDL not yet unlocked — [#7](https://github.com/xnpty/RTLAirLink/issues/7)).
+- **RTL8851BE** (`10ec:b851`), **RTL8852AE** (`10ec:8852`, `10ec:a85a`), **RTL8922DE** (`10ec:892d`, `10ec:882d`, `10ec:895d`): **Driver & firmware bundled — untested on real hardware**.
 
 [Verification details](STATUS.md) · [Installation guide](INSTALL.md) · [Hướng dẫn tiếng Việt](../README_VI.md)
